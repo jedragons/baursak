@@ -74,6 +74,7 @@ dependencies = [
  "lazy_static",
  "mlua",
  "serde",
+ "shlex",
  "subst",
  "thiserror",
  "tokio",

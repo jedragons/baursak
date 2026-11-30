@@ -1,7 +1,8 @@
 use std::{collections::HashMap, env};
 
 use anyhow::anyhow;
-use mlua::{Lua, Result, Table, Value, Variadic};
+use mlua::{Lua, LuaSerdeExt, Result, Table, Value, Variadic};
+use serde::Deserialize;
 
 use crate::{
     shell,
@@ -29,13 +30,47 @@ async fn task(lua: Lua, (name, task): (String, Value)) -> Result<()> {
     Ok(())
 }
 
-async fn sh(_lua: Lua, cmd: String) -> Result<()> {
-    println!("$ {cmd}");
-    let code = shell::run_cmd(&cmd).await?;
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum LuaCommand {
+    String(String),
+    Table(Vec<String>),
+}
+
+async fn sh(lua: Lua, cmd: Value) -> Result<()> {
+    let cmd: LuaCommand = lua.from_value(cmd)?;
+    let taskfile = Taskfile::get(&lua);
+    let cwd = taskfile
+        .current_task(&lua)
+        .await
+        .map(|t| t.working_dir.clone())
+        .unwrap_or_else(|| taskfile.directory.clone());
+    let string_cmd;
+
+    let code = match cmd {
+        LuaCommand::String(cmd) => {
+            string_cmd = cmd;
+            println!("$ {string_cmd}");
+            shell::run_cmd(&string_cmd, &cwd).await?
+        }
+        LuaCommand::Table(table) => {
+            string_cmd = shlex::try_join(table.iter().map(|s| s.as_str()))
+                .map_err(|_| mlua::Error::external("Could not execute command with NUL bytes"))?;
+
+            let (program, args) = table
+                .split_at_checked(1)
+                .ok_or_else(|| mlua::Error::external("Could not execute empty command"))?;
+
+            println!("$ {string_cmd}");
+            shell::run_program(&program[0], args, &cwd).await?
+        }
+    };
+
     if code != 0 {
-        let msg = format!("command {cmd:?} exited with non-zero exit code {code}");
+        let msg = format!("command {string_cmd:?} exited with non-zero exit code {code}");
         return Err(mlua::Error::external(msg));
     }
+
     Ok(())
 }
 
@@ -48,7 +83,7 @@ async fn run(lua: Lua, (name, args): (String, Option<HashMap<String, String>>)) 
         .ok_or_else(|| {
             mlua::Error::external(format!("task `{name}` does not exist in current context"))
         })?
-        .run(tasks, args.unwrap_or_default())
+        .run(lua, tasks, args.unwrap_or_default())
         .await
         // TODO: a failure in the inner task is reported under the name of the outer task that called `run()`
         .map_err(mlua::Error::external)?;

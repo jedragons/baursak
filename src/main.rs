@@ -1,5 +1,4 @@
 // TODO: report syntax error better
-// TODO: do not use `set_current_dir` and instead pass current dir to shell and other functions
 
 use std::{
     path::PathBuf,

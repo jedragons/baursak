@@ -55,17 +55,17 @@ impl Workspace {
     pub async fn run(&self, name: Option<&str>, args: &[String]) -> Result<(), RunError> {
         match name {
             None => {
-                let tasks = self
+                let taskfile = self
                     .tasktree
                     .first()
-                    .ok_or_else(|| RunError::NoTasksDefined)?
-                    .tasks()
-                    .clone();
+                    .ok_or_else(|| RunError::NoTasksDefined)?;
+
+                let tasks = taskfile.tasks().clone();
 
                 tasks
                     .first()
                     .ok_or_else(|| RunError::NoTasksDefined)?
-                    .run(tasks, args.to_vec())
+                    .run(taskfile.lua.clone(), tasks, args.to_vec())
                     .await?;
 
                 Ok(())
@@ -75,7 +75,7 @@ impl Workspace {
                 for taskfile in &self.tasktree {
                     let tasks = taskfile.tasks.clone();
                     if let Some(task) = tasks.get(&TaskId::new(name.to_owned())) {
-                        task.run(tasks, args.to_vec()).await?;
+                        task.run(taskfile.lua.clone(), tasks, args.to_vec()).await?;
                         return Ok(());
                     }
                 }

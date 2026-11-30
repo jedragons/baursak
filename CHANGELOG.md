@@ -24,3 +24,6 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - Tasks run in the directory of the file that defines them
 - Shell commands are printed before execution
 - Errors and diagnostics
+- `working_dir` task field that overrides the directory a task runs its commands in; relative paths are resolved against the config file's directory
+- `sh` accepts a list of arguments and runs the program directly, without a shell
+- Commands terminated by a signal are reported as failures

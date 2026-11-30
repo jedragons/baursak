@@ -1,9 +1,13 @@
 use std::{ops::Deref, path::PathBuf, sync::Arc};
 
-use mlua::{Lua, StdLib, Table};
-use tokio::fs;
+use mlua::{Lua, StdLib, Table, Thread};
+use tokio::{fs, sync::Mutex};
 
-use crate::{builtins::add_builtins, errors::WorkspaceError, task::TaskMap};
+use crate::{
+    builtins::add_builtins,
+    errors::WorkspaceError,
+    task::{Task, TaskMap},
+};
 
 #[derive(Debug, Clone)]
 pub struct Taskfile(Arc<TaskfileInner>);
@@ -22,6 +26,33 @@ pub struct TaskfileInner {
     pub path: PathBuf,
     pub directory: PathBuf,
     pub tasks: TaskMap,
+    running: Running,
+}
+
+#[derive(Debug, Default)]
+struct Running(Mutex<Vec<(Thread, Arc<Task>)>>);
+
+impl Running {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub async fn register(&self, thread: Thread, task: Arc<Task>) {
+        self.0.lock().await.push((thread, task));
+    }
+
+    pub async fn unregister(&self, thread: &Thread) {
+        self.0.lock().await.retain(|(t, _)| t != thread);
+    }
+
+    pub async fn get_task(&self, thread: &Thread) -> Option<Arc<Task>> {
+        self.0
+            .lock()
+            .await
+            .iter()
+            .find(|(t, _)| t == thread)
+            .map(|(_, task)| task.clone())
+    }
 }
 
 pub struct TaskfileLoadOptions {
@@ -37,6 +68,7 @@ impl Taskfile {
             path,
             directory,
             tasks: TaskMap::default(),
+            running: Running::new(),
         }))
     }
 
@@ -75,6 +107,18 @@ impl Taskfile {
 
     pub fn tasks(&self) -> &TaskMap {
         &self.tasks
+    }
+
+    pub async fn register(&self, thread: Thread, task: Arc<Task>) {
+        self.running.register(thread, task).await;
+    }
+
+    pub async fn unregister(&self, thread: &Thread) {
+        self.running.unregister(thread).await;
+    }
+
+    pub async fn current_task(&self, lua: &Lua) -> Option<Arc<Task>> {
+        self.running.get_task(&lua.current_thread()).await
     }
 }
 

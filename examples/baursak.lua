@@ -14,6 +14,10 @@ task("greet", {
 	args = { "name" },
 })
 
+task("program", function()
+	sh({ "sleep", "1" })
+end)
+
 task("sleep-1", function()
 	print("Sleeping...")
 	sh("sleep 2")
