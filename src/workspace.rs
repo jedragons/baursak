@@ -1,6 +1,5 @@
 use std::{
-    env,
-    ops::{Deref, DerefMut},
+    env, io,
     path::{Path, PathBuf},
 };
 
@@ -9,9 +8,9 @@ use mlua::{Lua, StdLib};
 use tokio::fs;
 
 use crate::{
-    builtins::add_builtins,
     errors::{RunError, WorkspaceError},
-    task::TaskMap,
+    task::{TaskId, TaskMap},
+    taskfile::{Taskfile, TaskfileLoadOptions},
 };
 
 lazy_static! {
@@ -24,108 +23,47 @@ lazy_static! {
 }
 
 pub struct Workspace {
-    #[allow(unused)]
-    root_dir: PathBuf,
-
-    #[allow(unused)]
-    current_dir: PathBuf,
-
-    root: Environment,
+    pub tasktree: Vec<Taskfile>,
 }
 
 impl Workspace {
     pub async fn load_from_file(file: impl AsRef<Path>) -> Result<Self, WorkspaceError> {
-        let file = file.as_ref();
-        // TODO: every canonicalize error is reported as "does not exist", which hides EACCES/ENOTDIR (wontfix for now)
-        // TODO: SpecifiedScriptDoesNotExist shows the path as typed, but TaskFileIsDir shows the canonicalized absolute path
-        let file = fs::canonicalize(file)
-            .await
-            .map_err(|_| WorkspaceError::SpecifiedScriptDoesNotExist(file.into()))?;
-
-        if fs::metadata(&file).await.is_ok_and(|m| m.is_dir()) {
-            return Err(WorkspaceError::TaskFileIsDir(file.into()));
-        }
-
-        let parent = file
-            .parent()
-            .expect("file should always have parent")
-            .to_owned();
-
-        Self::load_starting_in(parent, Some(file)).await
+        let locations = get_all_taskfiles_from_file(file).await?;
+        Self::load_from_locations(locations).await
     }
 
     pub async fn load() -> Result<Self, WorkspaceError> {
-        let current_path = env::current_dir().map_err(WorkspaceError::GetCurrentDir)?;
-        Self::load_starting_in(current_path, None).await
+        let current_dir = env::current_dir().map_err(|e| WorkspaceError::GetCurrentDir(e))?;
+        let locations = get_all_taskfiles(current_dir).await?;
+        Self::load_from_locations(locations).await
     }
 
-    async fn load_starting_in(
-        path: impl AsRef<Path>,
-        add_to_configs: Option<PathBuf>,
-    ) -> Result<Self, WorkspaceError> {
-        let mut configs = Self::walk_dirs_to_root(path.as_ref().to_owned()).await;
-        if let Some(file) = add_to_configs {
-            configs.push(file);
+    async fn load_from_locations(locations: Vec<TaskfileLocation>) -> Result<Self, WorkspaceError> {
+        let mut tasktree = Vec::new();
+        for location in locations {
+            let options = TaskfileLoadOptions {
+                path: location.file,
+                directory: location.directory,
+                package_path: String::new(),
+            };
+            let taskfile = Taskfile::load(options).await?;
+            tasktree.push(taskfile);
         }
 
-        if configs.is_empty() {
-            return Err(WorkspaceError::NoTaskFileFound);
-        }
-
-        let (root_path, current_path) = (configs.first().unwrap(), configs.last().unwrap());
-
-        // TODO: The code to collect all parent configs is here, but only the
-        // most shallow config will be used. For now, I will forbid calling
-        // tasks from parental configs
-        let root = Environment::new().map_err(WorkspaceError::CreatingLuaEnvironment)?;
-        root.load_script(&current_path).await?;
-
-        Ok(Self {
-            root_dir: root_path.to_owned(),
-            // TODO: this is the config file's path, not its directory, so `resolve` never matches on directory (wontfix for now)
-            current_dir: current_path.to_owned(),
-            root,
-        })
-    }
-
-    async fn walk_dirs_to_root(mut current_path: PathBuf) -> Vec<PathBuf> {
-        let mut configs = Vec::new();
-
-        loop {
-            let mut found = None;
-            'files: for p in BAURSAK_FILES.iter() {
-                let p = current_path.join(p);
-                if fs::try_exists(&p).await.unwrap_or(false) {
-                    found = Some(p);
-                    break 'files;
-                }
-            }
-
-            if let Some(found) = found
-                && configs.last() != Some(&found)
-            {
-                configs.push(found);
-            }
-
-            match current_path.parent() {
-                Some(p) => current_path = p.to_owned(),
-                None => break,
-            }
-        }
-
-        configs.reverse();
-
-        configs
-    }
-
-    pub fn tasks(&self) -> TaskMap {
-        self.root.tasks()
+        Ok(Self { tasktree })
     }
 
     pub async fn run(&self, name: Option<&str>, args: &[String]) -> Result<(), RunError> {
-        let tasks = self.tasks();
         match name {
             None => {
+                let tasks = self
+                    .tasktree
+                    .first()
+                    .ok_or_else(|| RunError::NoTasksDefined)?
+                    .read()
+                    .tasks
+                    .clone();
+
                 tasks
                     .first()
                     .ok_or_else(|| RunError::NoTasksDefined)?
@@ -134,11 +72,14 @@ impl Workspace {
             }
 
             Some(name) => {
-                tasks
-                    .resolve(name, &self.current_dir)
-                    .ok_or_else(|| RunError::TaskNotFound { task: name.into() })?
-                    .run(tasks, args.to_vec())
-                    .await?
+                for taskfile in &self.tasktree {
+                    let tasks = taskfile.read().tasks.clone();
+                    if let Some(task) = tasks.get(&TaskId::new(name.to_owned())) {
+                        task.run(tasks, args.to_vec()).await?
+                    }
+                }
+
+                return Err(RunError::TaskNotFound { task: name.into() });
             }
         };
 
@@ -146,70 +87,89 @@ impl Workspace {
     }
 }
 
-pub struct Environment {
-    lua: Lua,
-    state: State,
+#[derive(Clone, PartialEq)]
+struct TaskfileLocation {
+    file: PathBuf,
+    directory: PathBuf,
 }
 
-impl Environment {
-    fn new() -> mlua::Result<Self> {
-        let state = State::default();
-        let lua = Lua::new();
-        lua.load_std_libs(StdLib::ALL_SAFE)?;
-        lua.set_app_data(state.clone());
-        add_builtins(&lua, &lua.globals())?;
+async fn get_all_taskfiles_from_file(
+    leaf: impl AsRef<Path>,
+) -> Result<Vec<TaskfileLocation>, WorkspaceError> {
+    let leaf = leaf.as_ref();
 
-        Ok(Self { lua, state })
+    // TODO: every canonicalize error is reported as "does not exist", which hides EACCES/ENOTDIR (wontfix for now)
+    // TODO: SpecifiedScriptDoesNotExist shows the path as typed, but TaskFileIsDir shows the canonicalized absolute path
+    let file = fs::canonicalize(leaf)
+        .await
+        .map_err(|_| WorkspaceError::SpecifiedScriptDoesNotExist(leaf.into()))?;
+
+    if fs::metadata(&file).await.is_ok_and(|m| m.is_dir()) {
+        return Err(WorkspaceError::TaskFileIsDir(leaf.into()));
     }
 
-    async fn load_script(&self, path: impl AsRef<Path>) -> Result<(), WorkspaceError> {
-        let path = path.as_ref();
-        let parent = path.parent().unwrap();
-        env::set_current_dir(parent)
-            .map_err(|e| WorkspaceError::SetCurrentDir(e, parent.into()))?;
+    let parent = file
+        .parent()
+        .expect("file should always have parent")
+        .to_owned();
 
-        let contents = fs::read_to_string(path)
-            .await
-            .map_err(|e| WorkspaceError::ReadingScript(e, path.into()))?;
-
-        self.lua
-            .load(contents)
-            .set_name(format!("@{}", path.to_string_lossy()))
-            .exec_async()
-            .await
-            .map_err(|e| WorkspaceError::ExecutingScript(e, path.into()))?;
-
-        Ok(())
-    }
+    get_all_taskfiles_starting_in(
+        parent.clone(),
+        Some(TaskfileLocation {
+            file,
+            directory: parent,
+        }),
+    )
+    .await
 }
 
-impl Deref for Environment {
-    type Target = State;
-
-    fn deref(&self) -> &Self::Target {
-        &self.state
-    }
+async fn get_all_taskfiles(
+    leaf: impl AsRef<Path>,
+) -> Result<Vec<TaskfileLocation>, WorkspaceError> {
+    get_all_taskfiles_starting_in(leaf, None).await
 }
 
-impl DerefMut for Environment {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.state
+async fn get_all_taskfiles_starting_in(
+    path: impl AsRef<Path>,
+    add_to_locations: Option<TaskfileLocation>,
+) -> Result<Vec<TaskfileLocation>, WorkspaceError> {
+    let mut locations = Vec::new();
+    if let Some(file) = add_to_locations {
+        locations.push(file);
     }
-}
+    walk_dirs_to_root(path.as_ref().to_owned(), &mut locations).await;
 
-#[derive(Default, Clone)]
-pub struct State {
-    tasks: TaskMap,
-}
-
-impl State {
-    pub fn get(lua: &Lua) -> State {
-        lua.app_data_ref::<State>()
-            .map(|s| s.clone())
-            .expect("App data should be in lua state")
+    if locations.is_empty() {
+        return Err(WorkspaceError::NoTaskFileFound);
     }
 
-    pub fn tasks(&self) -> TaskMap {
-        self.tasks.clone()
+    Ok(locations)
+}
+
+async fn walk_dirs_to_root(mut current_path: PathBuf, locations: &mut Vec<TaskfileLocation>) {
+    loop {
+        let mut found = None;
+        'files: for p in BAURSAK_FILES.iter() {
+            let p = current_path.join(p);
+            let loc = TaskfileLocation {
+                file: p,
+                directory: current_path.clone(),
+            };
+            if fs::try_exists(&loc.file).await.unwrap_or(false) {
+                found = Some(loc);
+                break 'files;
+            }
+        }
+
+        if let Some(found) = found
+            && locations.last() != Some(&found)
+        {
+            locations.push(found);
+        }
+
+        match current_path.parent() {
+            Some(p) => current_path = p.to_owned(),
+            None => break,
+        }
     }
 }
