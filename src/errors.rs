@@ -148,9 +148,6 @@ pub enum WorkspaceError {
     #[error("could not read current working directory: {0}")]
     GetCurrentDir(io::Error),
 
-    #[error("could not cd into {1:?}: {0}")]
-    SetCurrentDir(io::Error, Arc<Path>),
-
     #[error("no task file found")]
     NoTaskFileFound,
 

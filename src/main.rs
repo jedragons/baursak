@@ -15,6 +15,7 @@ mod builtins;
 mod errors;
 mod shell;
 mod task;
+mod taskfile;
 mod workspace;
 
 const META_FILE: &str = include_str!("meta.lua");
@@ -77,7 +78,14 @@ async fn run_main() -> Result<(), BaursakError> {
 
     if cli.subcommand.list {
         println!("Available tasks:");
-        for task in workspace.tasks() {
+        let tasks = workspace
+            .tasktree
+            .first()
+            .expect("Workspace should be loaded with at least one taskfile")
+            .tasks()
+            .clone();
+
+        for task in tasks {
             println!("  {}", task.id.name)
         }
     } else if cli.subcommand.definitions {

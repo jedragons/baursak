@@ -6,7 +6,7 @@ use mlua::{Lua, Result, Table, Value, Variadic};
 use crate::{
     shell,
     task::{Task, TaskId},
-    workspace::State,
+    taskfile::Taskfile,
 };
 
 pub fn add_builtins(lua: &Lua, t: &Table) -> Result<()> {
@@ -20,10 +20,12 @@ pub fn add_builtins(lua: &Lua, t: &Table) -> Result<()> {
 }
 
 async fn task(lua: Lua, (name, task): (String, Value)) -> Result<()> {
-    let dir = env::current_dir()?;
-    let id = TaskId::new(dir, name);
-    let task = Task::from_lua(task, &lua, id)?;
-    State::get(&lua).tasks().insert(task);
+    let taskfile = Taskfile::get(&lua);
+    let tasks = taskfile.tasks();
+    let directory = taskfile.directory.clone();
+    let id = TaskId::new(name);
+    let task = Task::from_lua(task, &lua, id, directory)?;
+    tasks.insert(task);
     Ok(())
 }
 
@@ -38,14 +40,15 @@ async fn sh(_lua: Lua, cmd: String) -> Result<()> {
 }
 
 async fn run(lua: Lua, (name, args): (String, Option<HashMap<String, String>>)) -> Result<()> {
-    let s = State::get(&lua);
+    let taskfile = Taskfile::get(&lua);
+    let tasks = taskfile.tasks().clone();
 
-    s.tasks()
-        .resolve(&name, env::current_dir()?)
+    tasks
+        .get(&TaskId::new(name.clone()))
         .ok_or_else(|| {
             mlua::Error::external(format!("task `{name}` does not exist in current context"))
         })?
-        .run(s.tasks(), args.unwrap_or_default())
+        .run(tasks, args.unwrap_or_default())
         .await
         // TODO: a failure in the inner task is reported under the name of the outer task that called `run()`
         .map_err(mlua::Error::external)?;
