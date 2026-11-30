@@ -1,12 +1,12 @@
 use std::{
     collections::HashMap,
     env,
-    path::{Path, PathBuf},
+    path::PathBuf,
     pin::Pin,
     sync::{Arc, RwLock},
 };
 
-use mlua::{Function, Lua, LuaSerdeExt as _, LuaString, Value};
+use mlua::{Function, Lua, LuaSerdeExt as _, Value};
 use serde::Deserialize;
 
 use crate::{errors::RunError, shell};

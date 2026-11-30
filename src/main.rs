@@ -82,8 +82,7 @@ async fn run_main() -> Result<(), BaursakError> {
             .tasktree
             .first()
             .expect("Workspace should be loaded with at least one taskfile")
-            .read()
-            .tasks
+            .tasks()
             .clone();
 
         for task in tasks {

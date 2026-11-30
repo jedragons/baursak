@@ -22,7 +22,7 @@ pub fn add_builtins(lua: &Lua, t: &Table) -> Result<()> {
 async fn task(lua: Lua, (name, task): (String, Value)) -> Result<()> {
     let taskfile = Taskfile::get(&lua);
     let tasks = taskfile.tasks();
-    let directory = taskfile.read().directory.clone();
+    let directory = taskfile.directory.clone();
     let id = TaskId::new(name);
     let task = Task::from_lua(task, &lua, id, directory)?;
     tasks.insert(task);
@@ -41,7 +41,7 @@ async fn sh(_lua: Lua, cmd: String) -> Result<()> {
 
 async fn run(lua: Lua, (name, args): (String, Option<HashMap<String, String>>)) -> Result<()> {
     let taskfile = Taskfile::get(&lua);
-    let tasks = taskfile.tasks();
+    let tasks = taskfile.tasks().clone();
 
     tasks
         .get(&TaskId::new(name.clone()))

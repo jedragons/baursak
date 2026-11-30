@@ -1,15 +1,14 @@
 use std::{
-    env, io,
+    env,
     path::{Path, PathBuf},
 };
 
 use lazy_static::lazy_static;
-use mlua::{Lua, StdLib};
 use tokio::fs;
 
 use crate::{
     errors::{RunError, WorkspaceError},
-    task::{TaskId, TaskMap},
+    task::TaskId,
     taskfile::{Taskfile, TaskfileLoadOptions},
 };
 
@@ -33,7 +32,7 @@ impl Workspace {
     }
 
     pub async fn load() -> Result<Self, WorkspaceError> {
-        let current_dir = env::current_dir().map_err(|e| WorkspaceError::GetCurrentDir(e))?;
+        let current_dir = env::current_dir().map_err(WorkspaceError::GetCurrentDir)?;
         let locations = get_all_taskfiles(current_dir).await?;
         Self::load_from_locations(locations).await
     }
@@ -60,30 +59,30 @@ impl Workspace {
                     .tasktree
                     .first()
                     .ok_or_else(|| RunError::NoTasksDefined)?
-                    .read()
-                    .tasks
+                    .tasks()
                     .clone();
 
                 tasks
                     .first()
                     .ok_or_else(|| RunError::NoTasksDefined)?
                     .run(tasks, args.to_vec())
-                    .await?
+                    .await?;
+
+                Ok(())
             }
 
             Some(name) => {
                 for taskfile in &self.tasktree {
-                    let tasks = taskfile.read().tasks.clone();
+                    let tasks = taskfile.tasks.clone();
                     if let Some(task) = tasks.get(&TaskId::new(name.to_owned())) {
-                        task.run(tasks, args.to_vec()).await?
+                        task.run(tasks, args.to_vec()).await?;
+                        return Ok(());
                     }
                 }
 
-                return Err(RunError::TaskNotFound { task: name.into() });
+                Err(RunError::TaskNotFound { task: name.into() })
             }
-        };
-
-        Ok(())
+        }
     }
 }
 

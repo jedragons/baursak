@@ -1,7 +1,4 @@
-use std::{
-    path::{Path, PathBuf},
-    sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard},
-};
+use std::{ops::Deref, path::PathBuf, sync::Arc};
 
 use mlua::{Lua, StdLib, Table};
 use tokio::fs;
@@ -9,15 +6,13 @@ use tokio::fs;
 use crate::{builtins::add_builtins, errors::WorkspaceError, task::TaskMap};
 
 #[derive(Debug, Clone)]
-pub struct Taskfile(Arc<RwLock<TaskfileInner>>);
+pub struct Taskfile(Arc<TaskfileInner>);
 
-impl Taskfile {
-    pub fn read(&self) -> RwLockReadGuard<TaskfileInner> {
-        self.0.read().unwrap()
-    }
+impl Deref for Taskfile {
+    type Target = TaskfileInner;
 
-    pub fn write(&self) -> RwLockWriteGuard<TaskfileInner> {
-        self.0.write().unwrap()
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }
 
@@ -36,6 +31,15 @@ pub struct TaskfileLoadOptions {
 }
 
 impl Taskfile {
+    pub fn new(path: PathBuf, directory: PathBuf) -> Self {
+        Self(Arc::new(TaskfileInner {
+            lua: Lua::new(),
+            path,
+            directory,
+            tasks: TaskMap::default(),
+        }))
+    }
+
     pub async fn load(options: TaskfileLoadOptions) -> Result<Self, WorkspaceError> {
         let TaskfileLoadOptions {
             path,
@@ -47,26 +51,18 @@ impl Taskfile {
             .await
             .map_err(|e| WorkspaceError::ReadingScript(e, path.as_path().into()))?;
 
-        let taskfile = Taskfile(Arc::new(RwLock::new(TaskfileInner {
-            lua: Lua::new(),
-            path,
-            directory,
-            tasks: TaskMap::default(),
-        })));
+        let taskfile = Taskfile::new(path, directory);
 
-        let read = taskfile.read();
-        let lua = &read.lua;
+        let lua = &taskfile.lua;
 
         init_lua(lua, taskfile.clone(), &package_path)
-            .map_err(|e| WorkspaceError::CreatingLuaEnvironment(e))?;
+            .map_err(WorkspaceError::CreatingLuaEnvironment)?;
 
         lua.load(contents)
-            .set_name(format!("@{}", read.path.to_string_lossy()))
+            .set_name(format!("@{}", taskfile.path.to_string_lossy()))
             .exec_async()
             .await
-            .map_err(|e| WorkspaceError::ExecutingScript(e, read.path.as_path().into()))?;
-
-        drop(read);
+            .map_err(|e| WorkspaceError::ExecutingScript(e, taskfile.path.as_path().into()))?;
 
         Ok(taskfile)
     }
@@ -77,8 +73,8 @@ impl Taskfile {
             .expect("App data should be in lua state")
     }
 
-    pub fn tasks(&self) -> TaskMap {
-        self.read().tasks.clone()
+    pub fn tasks(&self) -> &TaskMap {
+        &self.tasks
     }
 }
 
