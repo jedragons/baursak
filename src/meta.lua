@@ -4,6 +4,7 @@
 ---@field run string|function
 ---@field depends string[]|nil
 ---@field args string[]|nil
+---@field working_dir string|nil
 local Task = {}
 
 ---Define a new task
@@ -11,6 +12,7 @@ local Task = {}
 ---@param definition string|Task|function
 function task(name, definition) end
 
+---@overload fun(command: string[])
 ---@param command string
 function sh(command) end
 

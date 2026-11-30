@@ -9,6 +9,7 @@
 - [x] Config discovery in parent directories
 - [x] Editor support via generated LuaLS definitions
 - [x] Proper error handling
+- [x] Make working directory configurable per task
 
 ## Next
 
@@ -27,7 +28,6 @@
 - [ ] Show task descriptions in `--list`
 - [ ] Run multiple tasks in one invocation
 - [ ] Test on all supported OSes
-- [ ] Make working directory configurable per task
 - [ ] Shell completions
 - [ ] Default values for arguments
 - [ ] Task caching: declare inputs and outputs, skip tasks whose inputs haven't changed

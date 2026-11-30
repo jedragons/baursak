@@ -1,15 +1,13 @@
 use std::{
     collections::HashMap,
-    env,
     path::PathBuf,
-    pin::Pin,
     sync::{Arc, RwLock},
 };
 
 use mlua::{Function, Lua, LuaSerdeExt as _, Value};
 use serde::Deserialize;
 
-use crate::{errors::RunError, shell};
+use crate::{errors::RunError, shell, taskfile::Taskfile};
 
 #[derive(Debug, Clone, Default)]
 pub struct TaskMap {
@@ -72,6 +70,8 @@ pub struct TaskMetadata {
 
     #[serde(default = "Vec::new")]
     pub depends: Vec<String>,
+
+    pub working_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -116,6 +116,11 @@ impl Task {
         };
 
         let metadata = metadata.unwrap_or_default();
+        let working_dir = match metadata.working_dir {
+            Some(dir) if dir.is_relative() => working_dir.join(dir),
+            Some(dir) => dir,
+            None => working_dir,
+        };
 
         Ok(Task {
             working_dir,
@@ -126,83 +131,92 @@ impl Task {
         })
     }
 
-    pub fn run(
-        &self,
+    pub async fn run(
+        self: Arc<Self>,
+        lua: Lua,
         tasks: TaskMap,
         args: impl IntoTaskArgs,
-    ) -> Pin<Box<dyn Future<Output = Result<(), RunError>> + Send + 'static>> {
-        let args = args.into_task_args(self);
+    ) -> Result<(), RunError> {
+        let taskfile = Taskfile::get(&lua);
+        let args = args.into_task_args(&self);
         let vars: HashMap<String, String> = std::env::vars().chain(args).collect();
         let run = self.run.clone();
         let depends = self.depends.clone();
         let working_dir = self.working_dir.clone();
         let name: Arc<str> = self.id.name.as_str().into();
 
-        let fut = async move {
-            let depends = depends
-                .iter()
-                .map(|depend| {
-                    tasks.get(&TaskId::new(depend.clone())).ok_or_else(|| {
-                        RunError::DependencyNotFound {
-                            task: name.clone(),
-                            search: depend.as_str().into(),
-                        }
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-
-            futures::future::join_all(depends.into_iter().map(|t| t.run(tasks.clone(), ())))
-                .await
-                .into_iter()
-                .collect::<Result<Vec<_>, _>>()?;
-
-            env::set_current_dir(&working_dir).map_err(|e| RunError::SetCurrentDir {
-                task: name.clone(),
-                error: e,
-                path: working_dir.as_path().into(),
-            })?;
-
-            match run {
-                TaskAction::None => {}
-
-                TaskAction::Function(function) => {
-                    function.call_async(vars).await.map_err(|e| RunError::Lua {
+        let tasks1 = depends
+            .iter()
+            .map(|depend| {
+                tasks.get(&TaskId::new(depend.clone())).ok_or_else(|| {
+                    RunError::DependencyNotFound {
                         task: name.clone(),
-                        error: e,
-                    })?
-                }
+                        search: depend.as_str().into(),
+                    }
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
 
-                TaskAction::Shell(original_cmd) => {
-                    let cmd = subst::substitute(&original_cmd, &vars).map_err(|e| {
-                        RunError::SubstitutionError {
-                            task: name.clone(),
-                            error: e,
-                            command: original_cmd.as_str().into(),
-                        }
-                    })?;
+        let depends = tasks1;
+        futures::future::join_all(
+            depends
+                .into_iter()
+                .map(|t| t.run(lua.clone(), tasks.clone(), ())),
+        )
+        .await
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
 
-                    println!("$ {cmd}");
+        match run {
+            TaskAction::None => {}
 
-                    let code = shell::run_cmd(&cmd).await.map_err(|e| RunError::Shell {
+            TaskAction::Function(function) => {
+                let map_err = |e: mlua::Error| RunError::Lua {
+                    task: name.clone(),
+                    error: e,
+                };
+
+                let thread = lua.create_thread(function).map_err(map_err)?;
+                taskfile.register(thread.clone(), self.clone()).await;
+                let result: Result<(), RunError> = match thread.clone().into_async((vars,)) {
+                    Ok(f) => f.await.map_err(map_err),
+                    Err(e) => Err(map_err(e)),
+                };
+                taskfile.unregister(&thread).await;
+                result?;
+            }
+
+            TaskAction::Shell(original_cmd) => {
+                let cmd = subst::substitute(&original_cmd, &vars).map_err(|e| {
+                    RunError::SubstitutionError {
                         task: name.clone(),
                         error: e,
                         command: original_cmd.as_str().into(),
-                    })?;
-
-                    if code != 0 {
-                        return Err(RunError::ExitCode {
-                            task: name.clone(),
-                            code,
-                            command: original_cmd.as_str().into(),
-                        });
                     }
-                }
-            };
+                })?;
 
-            Ok(())
+                println!("$ {cmd}");
+
+                let code =
+                    shell::run_cmd(&cmd, &working_dir)
+                        .await
+                        .map_err(|e| RunError::Shell {
+                            task: name.clone(),
+                            error: e,
+                            command: original_cmd.as_str().into(),
+                        })?;
+
+                if code != 0 {
+                    return Err(RunError::ExitCode {
+                        task: name.clone(),
+                        code,
+                        command: original_cmd.as_str().into(),
+                    });
+                }
+            }
         };
 
-        Box::pin(fut)
+        Ok(())
     }
 }
 

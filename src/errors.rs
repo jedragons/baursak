@@ -36,7 +36,6 @@ impl BaursakError {
         let task = match &error {
             RunError::Lua { task, .. } => Some(task),
             RunError::DependencyNotFound { task, .. } => Some(task),
-            RunError::SetCurrentDir { task, .. } => Some(task),
             RunError::Shell { task, .. } => Some(task),
             RunError::ExitCode { task, .. } => Some(task),
             RunError::SubstitutionError { task, .. } => Some(task),
@@ -177,13 +176,6 @@ pub enum RunError {
 
     #[error("task `{task}` does not exist in current context")]
     TaskNotFound { task: Arc<str> },
-
-    #[error("could not cd into {path:?}: {error}")]
-    SetCurrentDir {
-        task: Arc<str>,
-        error: io::Error,
-        path: Arc<Path>,
-    },
 
     #[error("could not spawn shell command {command:?}: {error}")]
     Shell {
