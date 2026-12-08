@@ -11,7 +11,7 @@ use crate::{
 };
 
 pub fn add_builtins(lua: &Lua, t: &Table) -> Result<()> {
-    t.set("task", lua.create_async_function(self::task)?)?;
+    t.set("task", lua.create_function(self::task)?)?;
     t.set("sh", lua.create_async_function(self::sh)?)?;
     t.set("run", lua.create_async_function(self::run)?)?;
     t.set("is_plat", lua.create_function(self::is_plat)?)?;
@@ -20,12 +20,20 @@ pub fn add_builtins(lua: &Lua, t: &Table) -> Result<()> {
     Ok(())
 }
 
-async fn task(lua: Lua, (name, task): (String, Value)) -> Result<()> {
-    let taskfile = Taskfile::get(&lua);
+fn task(lua: &Lua, (name, task): (String, Value)) -> Result<()> {
+    let taskfile = Taskfile::get(lua);
     let tasks = taskfile.tasks();
     let directory = taskfile.directory.clone();
+    let doc_comment = lua
+        .inspect_stack(1, |debug| {
+            let line = debug.current_line()?;
+            let source = debug.source().source?.into_owned();
+            Some((source, line))
+        })
+        .flatten()
+        .and_then(|(source, line)| taskfile.doc_comment_at(&source, line));
     let id = TaskId::new(name);
-    let task = Task::from_lua(task, &lua, id, directory)?;
+    let task = Task::from_lua(task, lua, id, directory, doc_comment)?;
     tasks.insert(task);
     Ok(())
 }

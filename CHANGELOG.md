@@ -33,3 +33,4 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - `io.popen` and `os.execute` run commands in the detected shell, in the task's working directory
 - Lua modules can be `require`-d from `baursak/` and `.baursak/` directories (and the taskfile's own directory) across the current and ancestor directories
 - Private tasks via `private = true` or a leading `_` in the task name (`private = false` overrides `_`): hidden from `--list`, skipped as the default task, and only callable via `depends` or `run()`
+- Task descriptions in `--list`, defined via the `description` task field or `---` Lua doc comments directly above `task(...)` (first non-empty line, aligned with `#`)

@@ -70,6 +70,8 @@ pub enum TaskAction {
 
 #[derive(Debug, Default, Clone, Deserialize)]
 pub struct TaskMetadata {
+    pub description: Option<String>,
+
     #[serde(default = "Vec::new")]
     pub args: Vec<String>,
 
@@ -84,6 +86,7 @@ pub struct TaskMetadata {
 #[derive(Debug, Clone)]
 pub struct Task {
     pub id: TaskId,
+    pub description: Option<String>,
     pub run: TaskAction,
     pub working_dir: PathBuf,
     pub depends: Vec<String>,
@@ -97,6 +100,7 @@ impl Task {
         lua: &Lua,
         id: TaskId,
         working_dir: PathBuf,
+        doc_comment: Option<String>,
     ) -> mlua::Result<Self> {
         let (action, metadata) = match &value {
             Value::String(cmd) => (TaskAction::Shell(cmd.to_string_lossy()), None),
@@ -130,11 +134,17 @@ impl Task {
             None => working_dir,
         };
 
+        let description = match metadata.description {
+            Some(raw) => normalize_description(&raw),
+            None => doc_comment.as_deref().and_then(normalize_description),
+        };
+
         let private = metadata.private.unwrap_or_else(|| id.name.starts_with('_'));
 
         Ok(Task {
             working_dir,
             id,
+            description,
             run: action,
             depends: metadata.depends,
             args: metadata.args,
@@ -229,6 +239,13 @@ impl Task {
 
         Ok(())
     }
+}
+
+fn normalize_description(raw: &str) -> Option<String> {
+    raw.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
 }
 
 pub trait IntoTaskArgs {

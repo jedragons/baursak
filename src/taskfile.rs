@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     ops::Deref,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -32,6 +33,7 @@ pub struct TaskfileInner {
     pub directory: PathBuf,
     pub tasks: TaskMap,
     running: Running,
+    sources: Mutex<HashMap<String, Option<Arc<Vec<String>>>>>,
 }
 
 #[derive(Debug, Default)]
@@ -74,6 +76,7 @@ impl Taskfile {
             directory,
             tasks: TaskMap::default(),
             running: Running::new(),
+            sources: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -90,18 +93,51 @@ impl Taskfile {
 
         let taskfile = Taskfile::new(path, directory);
 
+        let chunk_name = format!("@{}", taskfile.path.to_string_lossy());
+        taskfile.cache_source(chunk_name.clone(), &contents);
+
         let lua = &taskfile.lua;
 
         init_lua(lua, taskfile.clone(), &package_path)
             .map_err(WorkspaceError::CreatingLuaEnvironment)?;
 
         lua.load(contents)
-            .set_name(format!("@{}", taskfile.path.to_string_lossy()))
+            .set_name(chunk_name)
             .exec_async()
             .await
             .map_err(|e| WorkspaceError::ExecutingScript(e, taskfile.path.as_path().into()))?;
 
         Ok(taskfile)
+    }
+
+    fn cache_source(&self, source: String, contents: &str) {
+        let lines: Vec<String> = contents.lines().map(str::to_owned).collect();
+        self.sources
+            .lock()
+            .unwrap()
+            .insert(source, Some(Arc::new(lines)));
+    }
+
+    fn source_lines(&self, source: &str) -> Option<Arc<Vec<String>>> {
+        if let Some(cached) = self.sources.lock().unwrap().get(source) {
+            return cached.clone();
+        }
+
+        let path = source.strip_prefix('@')?;
+        let lines = std::fs::read_to_string(path)
+            .ok()
+            .map(|contents| Arc::new(contents.lines().map(str::to_owned).collect()));
+
+        self.sources
+            .lock()
+            .unwrap()
+            .insert(source.to_owned(), lines.clone());
+        lines
+    }
+
+    pub fn doc_comment_at(&self, source: &str, line: usize) -> Option<String> {
+        let lines = self.source_lines(source)?;
+        extract_doc_comment(&lines, line)
     }
 
     pub fn get(lua: &Lua) -> Self {
@@ -153,4 +189,29 @@ fn init_lua(lua: &Lua, taskfile: Taskfile, package_path: &str) -> Result<(), mlu
     add_builtins(lua, &lua.globals())?;
 
     Ok(())
+}
+
+fn extract_doc_comment(lines: &[String], line: usize) -> Option<String> {
+    if line <= 1 || line > lines.len() {
+        return None;
+    }
+
+    let mut doc_lines = Vec::new();
+    for raw_line in lines[..line - 1].iter().rev() {
+        let trimmed = raw_line.trim_start();
+        let Some(rest) = trimmed.strip_prefix("---") else {
+            break;
+        };
+        if rest.starts_with('-') {
+            break;
+        }
+        doc_lines.push(rest);
+    }
+
+    doc_lines
+        .into_iter()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('@'))
+        .map(str::to_owned)
 }

@@ -78,15 +78,31 @@ async fn run_main() -> Result<(), BaursakError> {
 
     if cli.subcommand.list {
         println!("Available tasks:");
-        let tasks = workspace
+        let tasks: Vec<_> = workspace
             .tasktree
             .first()
             .expect("Workspace should be loaded with at least one taskfile")
             .tasks()
-            .clone();
+            .clone()
+            .into_iter()
+            .filter(|t| !t.private)
+            .collect();
 
-        for task in tasks.into_iter().filter(|t| !t.private) {
-            println!("  {}", task.id.name)
+        let max_name_len = tasks
+            .iter()
+            .map(|t| t.id.name.chars().count())
+            .max()
+            .unwrap_or(0);
+
+        for task in tasks {
+            match &task.description {
+                Some(description) => {
+                    println!("  {:<max_name_len$}  # {description}", task.id.name);
+                }
+                None => {
+                    println!("  {}", task.id.name);
+                }
+            }
         }
     } else if cli.subcommand.definitions {
         let dir = PathBuf::from("meta");

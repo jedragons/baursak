@@ -13,23 +13,23 @@
 - [x] Find Git Bash on Windows, falling back to PowerShell and cmd
 - [x] Allow `require`-ing Lua modules from baursak directories
 - [x] Private tasks
+- [x] Show task descriptions in `--list`
 
 ## Next
 
-- [ ] Write documentation for common use cases
+- [ ] Default values for arguments
+- [ ] Validate task arguments (unknown and missing required args)
 - [ ] Load variables from `.env` files
+- [ ] Make `sh` more convenient to use
 - [ ] Quiet tasks
 - [ ] Workspace support (design TBD)
+- [ ] Write documentation for common use cases
 
 ## Future
 
-- [ ] Validate task arguments (unknown and missing required args)
-- [ ] Make `sh` more convenient to use
-- [ ] Show task descriptions in `--list`
 - [ ] Run multiple tasks in one invocation
 - [ ] Test on all supported OSes
 - [ ] Shell completions
-- [ ] Default values for arguments
 - [ ] Task caching: declare inputs and outputs, skip tasks whose inputs haven't changed
 - [ ] Builtin filesystem functions
 - [ ] Prefix output of parallel tasks with the task name

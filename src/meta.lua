@@ -2,6 +2,7 @@
 
 ---@class Task
 ---@field run string|function
+---@field description string|nil
 ---@field depends string[]|nil
 ---@field args string[]|nil
 ---@field working_dir string|nil
