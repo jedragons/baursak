@@ -11,6 +11,7 @@
 - [x] Proper error handling
 - [x] Make working directory configurable per task
 - [x] Find Git Bash on Windows, falling back to PowerShell and cmd
+- [x] Allow `require`-ing Lua modules from baursak directories
 
 ## Next
 
@@ -18,7 +19,6 @@
 - [ ] Load variables from `.env` files
 - [ ] Private tasks
 - [ ] Quiet tasks
-- [ ] Allow `require`-ing Lua modules from baursak directories
 - [ ] Workspace support (design TBD)
 
 ## Future

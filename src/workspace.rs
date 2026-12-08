@@ -12,6 +12,8 @@ use crate::{
     taskfile::{Taskfile, TaskfileLoadOptions},
 };
 
+const BAURSAK_DIRS: &[&str] = &["baursak", ".baursak"];
+
 lazy_static! {
     static ref BAURSAK_FILES: Vec<PathBuf> = vec![
         PathBuf::from("baursak.lua"),
@@ -39,11 +41,12 @@ impl Workspace {
 
     async fn load_from_locations(locations: Vec<TaskfileLocation>) -> Result<Self, WorkspaceError> {
         let mut tasktree = Vec::new();
-        for location in locations {
+        for (i, location) in locations.iter().enumerate() {
+            let package_path = build_package_path(location, &locations[i..]).await;
             let options = TaskfileLoadOptions {
-                path: location.file,
-                directory: location.directory,
-                package_path: String::new(),
+                path: location.file.clone(),
+                directory: location.directory.clone(),
+                package_path,
             };
             let taskfile = Taskfile::load(options).await?;
             tasktree.push(taskfile);
@@ -171,4 +174,60 @@ async fn walk_dirs_to_root(mut current_path: PathBuf, locations: &mut Vec<Taskfi
             None => break,
         }
     }
+}
+
+async fn build_package_path(
+    location: &TaskfileLocation,
+    ancestor_locations: &[TaskfileLocation],
+) -> String {
+    let mut dirs = Vec::new();
+
+    if let Some(parent) = location.file.parent()
+        && BAURSAK_DIRS
+            .iter()
+            .any(|name| location.directory.join(name) == parent)
+    {
+        push_unique(&mut dirs, parent.to_owned());
+    }
+
+    let mut current_dir = Some(location.directory.as_path());
+    while let Some(dir) = current_dir {
+        for name in BAURSAK_DIRS {
+            let candidate = dir.join(name);
+            if fs::metadata(&candidate).await.is_ok_and(|m| m.is_dir()) {
+                push_unique(&mut dirs, candidate);
+            }
+        }
+
+        if ancestor_locations
+            .iter()
+            .any(|loc| loc.file.parent() == Some(dir))
+        {
+            push_unique(&mut dirs, dir.to_owned());
+        }
+
+        current_dir = dir.parent();
+    }
+
+    format_package_path(&dirs)
+}
+
+fn push_unique(dirs: &mut Vec<PathBuf>, dir: PathBuf) {
+    if !dirs.contains(&dir) {
+        dirs.push(dir);
+    }
+}
+
+fn format_package_path(dirs: &[PathBuf]) -> String {
+    let mut entries = Vec::with_capacity(dirs.len() * 2);
+    for dir in dirs {
+        entries.push(dir.join("?.lua").to_string_lossy().into_owned());
+        entries.push(
+            dir.join("?")
+                .join("init.lua")
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+    entries.join(";")
 }

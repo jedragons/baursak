@@ -136,12 +136,19 @@ impl Taskfile {
 fn init_lua(lua: &Lua, taskfile: Taskfile, package_path: &str) -> Result<(), mlua::Error> {
     lua.set_app_data(taskfile);
 
-    let package: Table = lua.globals().get("package")?;
-    let current_package_path: String = package.get("path")?;
-    let new_package_path = format!("{package_path};{current_package_path}");
-    package.set("path", new_package_path)?;
-
     lua.load_std_libs(StdLib::ALL_SAFE)?;
+
+    if !package_path.is_empty() {
+        let package: Table = lua.globals().get("package")?;
+        let current_package_path: String = package.get("path")?;
+        let new_package_path = if current_package_path.is_empty() {
+            package_path.to_owned()
+        } else {
+            format!("{package_path};{current_package_path}")
+        };
+        package.set("path", new_package_path)?;
+    }
+
     wrap_stdlib(lua)?;
     add_builtins(lua, &lua.globals())?;
 

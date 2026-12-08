@@ -31,3 +31,4 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - On Windows, Git Bash, MSYS2 and Cygwin are preferred, with PowerShell and cmd as a last resort
 - Relative paths passed to `io.open`, `io.lines`, `io.input`, `io.output`, `os.remove` and `os.rename` are resolved against the task's working directory
 - `io.popen` and `os.execute` run commands in the detected shell, in the task's working directory
+- Lua modules can be `require`-d from `baursak/` and `.baursak/` directories (and the taskfile's own directory) across the current and ancestor directories
