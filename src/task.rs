@@ -29,8 +29,13 @@ impl TaskMap {
         self.tasks.write().unwrap().push(Arc::new(task));
     }
 
-    pub fn first(&self) -> Option<Arc<Task>> {
-        self.tasks.read().unwrap().first().cloned()
+    pub fn first_public(&self) -> Option<Arc<Task>> {
+        self.tasks
+            .read()
+            .unwrap()
+            .iter()
+            .find(|t| !t.private)
+            .cloned()
     }
 }
 
@@ -72,6 +77,8 @@ pub struct TaskMetadata {
     pub depends: Vec<String>,
 
     pub working_dir: Option<PathBuf>,
+
+    pub private: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -81,6 +88,7 @@ pub struct Task {
     pub working_dir: PathBuf,
     pub depends: Vec<String>,
     pub args: Vec<String>,
+    pub private: bool,
 }
 
 impl Task {
@@ -122,12 +130,15 @@ impl Task {
             None => working_dir,
         };
 
+        let private = metadata.private.unwrap_or_else(|| id.name.starts_with('_'));
+
         Ok(Task {
             working_dir,
             id,
             run: action,
             depends: metadata.depends,
             args: metadata.args,
+            private,
         })
     }
 

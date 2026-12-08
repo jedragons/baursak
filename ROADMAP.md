@@ -12,12 +12,12 @@
 - [x] Make working directory configurable per task
 - [x] Find Git Bash on Windows, falling back to PowerShell and cmd
 - [x] Allow `require`-ing Lua modules from baursak directories
+- [x] Private tasks
 
 ## Next
 
 - [ ] Write documentation for common use cases
 - [ ] Load variables from `.env` files
-- [ ] Private tasks
 - [ ] Quiet tasks
 - [ ] Workspace support (design TBD)
 

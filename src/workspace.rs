@@ -66,7 +66,7 @@ impl Workspace {
                 let tasks = taskfile.tasks().clone();
 
                 tasks
-                    .first()
+                    .first_public()
                     .ok_or_else(|| RunError::NoTasksDefined)?
                     .run(taskfile.lua.clone(), tasks, args.to_vec())
                     .await?;
@@ -75,15 +75,26 @@ impl Workspace {
             }
 
             Some(name) => {
+                let mut found_private = false;
+                let id = TaskId::new(name.to_owned());
+
                 for taskfile in &self.tasktree {
                     let tasks = taskfile.tasks.clone();
-                    if let Some(task) = tasks.get(&TaskId::new(name.to_owned())) {
+                    if let Some(task) = tasks.get(&id) {
+                        if task.private {
+                            found_private = true;
+                            continue;
+                        }
                         task.run(taskfile.lua.clone(), tasks, args.to_vec()).await?;
                         return Ok(());
                     }
                 }
 
-                Err(RunError::TaskNotFound { task: name.into() })
+                if found_private {
+                    Err(RunError::TaskIsPrivate { task: name.into() })
+                } else {
+                    Err(RunError::TaskNotFound { task: name.into() })
+                }
             }
         }
     }

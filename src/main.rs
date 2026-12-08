@@ -85,7 +85,7 @@ async fn run_main() -> Result<(), BaursakError> {
             .tasks()
             .clone();
 
-        for task in tasks {
+        for task in tasks.into_iter().filter(|t| !t.private) {
             println!("  {}", task.id.name)
         }
     } else if cli.subcommand.definitions {

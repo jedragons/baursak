@@ -5,6 +5,7 @@
 ---@field depends string[]|nil
 ---@field args string[]|nil
 ---@field working_dir string|nil
+---@field public private boolean|nil
 local Task = {}
 
 ---Define a new task

@@ -177,6 +177,9 @@ pub enum RunError {
     #[error("task `{task}` does not exist in current context")]
     TaskNotFound { task: Arc<str> },
 
+    #[error("task `{task}` is private")]
+    TaskIsPrivate { task: Arc<str> },
+
     #[error("could not spawn shell command {command:?}: {error}")]
     Shell {
         task: Arc<str>,
