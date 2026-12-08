@@ -27,3 +27,5 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - `working_dir` task field that overrides the directory a task runs its commands in; relative paths are resolved against the config file's directory
 - `sh` accepts a list of arguments and runs the program directly, without a shell
 - Commands terminated by a signal are reported as failures
+- Shell commands run in a detected shell: `SHELL`, then `BAURSAK_SHELL`, then `sh`/`bash`/`zsh` in `PATH`, then conventional locations
+- On Windows, Git Bash, MSYS2 and Cygwin are preferred, with PowerShell and cmd as a last resort

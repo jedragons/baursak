@@ -10,10 +10,10 @@
 - [x] Editor support via generated LuaLS definitions
 - [x] Proper error handling
 - [x] Make working directory configurable per task
+- [x] Find Git Bash on Windows, falling back to PowerShell and cmd
 
 ## Next
 
-- [ ] Find Git Bash on Windows, falling back to PowerShell and cmd
 - [ ] Write documentation for common use cases
 - [ ] Load variables from `.env` files
 - [ ] Private tasks
