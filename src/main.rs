@@ -13,6 +13,7 @@ use crate::{errors::BaursakError, workspace::Workspace};
 mod builtins;
 mod errors;
 mod shell;
+mod stdlib;
 mod task;
 mod taskfile;
 mod workspace;

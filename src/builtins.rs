@@ -40,11 +40,7 @@ enum LuaCommand {
 async fn sh(lua: Lua, cmd: Value) -> Result<()> {
     let cmd: LuaCommand = lua.from_value(cmd)?;
     let taskfile = Taskfile::get(&lua);
-    let cwd = taskfile
-        .current_task(&lua)
-        .await
-        .map(|t| t.working_dir.clone())
-        .unwrap_or_else(|| taskfile.directory.clone());
+    let cwd = taskfile.working_dir(&lua);
     let string_cmd;
 
     let code = match cmd {

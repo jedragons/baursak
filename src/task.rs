@@ -177,12 +177,12 @@ impl Task {
                 };
 
                 let thread = lua.create_thread(function).map_err(map_err)?;
-                taskfile.register(thread.clone(), self.clone()).await;
+                taskfile.register(thread.clone(), self.clone());
                 let result: Result<(), RunError> = match thread.clone().into_async((vars,)) {
                     Ok(f) => f.await.map_err(map_err),
                     Err(e) => Err(map_err(e)),
                 };
-                taskfile.unregister(&thread).await;
+                taskfile.unregister(&thread);
                 result?;
             }
 

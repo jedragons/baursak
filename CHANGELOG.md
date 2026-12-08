@@ -29,3 +29,5 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - Commands terminated by a signal are reported as failures
 - Shell commands run in a detected shell: `SHELL`, then `BAURSAK_SHELL`, then `sh`/`bash`/`zsh` in `PATH`, then conventional locations
 - On Windows, Git Bash, MSYS2 and Cygwin are preferred, with PowerShell and cmd as a last resort
+- Relative paths passed to `io.open`, `io.lines`, `io.input`, `io.output`, `os.remove` and `os.rename` are resolved against the task's working directory
+- `io.popen` and `os.execute` run commands in the detected shell, in the task's working directory

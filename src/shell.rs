@@ -22,6 +22,12 @@ struct Shell {
 }
 
 pub async fn run_cmd(cmd: &str, cwd: &Path) -> Result<i32, io::Error> {
+    let command = shell_command(cmd).await;
+    do_run(command, cwd).await
+}
+
+/// Builds a command that runs `cmd` in the detected shell.
+pub async fn shell_command(cmd: &str) -> Command {
     static SHELL: OnceCell<Shell> = OnceCell::const_new();
     let shell = SHELL.get_or_init(find_shell).await;
 
@@ -49,7 +55,7 @@ pub async fn run_cmd(cmd: &str, cwd: &Path) -> Result<i32, io::Error> {
         }
     }
 
-    do_run(command, cwd).await
+    command
 }
 
 pub async fn run_program(program: &str, args: &[String], cwd: &Path) -> Result<i32, io::Error> {

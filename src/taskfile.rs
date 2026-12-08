@@ -1,11 +1,16 @@
-use std::{ops::Deref, path::PathBuf, sync::Arc};
+use std::{
+    ops::Deref,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 use mlua::{Lua, StdLib, Table, Thread};
-use tokio::{fs, sync::Mutex};
+use tokio::fs;
 
 use crate::{
     builtins::add_builtins,
     errors::WorkspaceError,
+    stdlib::wrap_stdlib,
     task::{Task, TaskMap},
 };
 
@@ -37,18 +42,18 @@ impl Running {
         Self::default()
     }
 
-    pub async fn register(&self, thread: Thread, task: Arc<Task>) {
-        self.0.lock().await.push((thread, task));
+    pub fn register(&self, thread: Thread, task: Arc<Task>) {
+        self.0.lock().unwrap().push((thread, task));
     }
 
-    pub async fn unregister(&self, thread: &Thread) {
-        self.0.lock().await.retain(|(t, _)| t != thread);
+    pub fn unregister(&self, thread: &Thread) {
+        self.0.lock().unwrap().retain(|(t, _)| t != thread);
     }
 
-    pub async fn get_task(&self, thread: &Thread) -> Option<Arc<Task>> {
+    pub fn get_task(&self, thread: &Thread) -> Option<Arc<Task>> {
         self.0
             .lock()
-            .await
+            .unwrap()
             .iter()
             .find(|(t, _)| t == thread)
             .map(|(_, task)| task.clone())
@@ -109,16 +114,22 @@ impl Taskfile {
         &self.tasks
     }
 
-    pub async fn register(&self, thread: Thread, task: Arc<Task>) {
-        self.running.register(thread, task).await;
+    pub fn register(&self, thread: Thread, task: Arc<Task>) {
+        self.running.register(thread, task);
     }
 
-    pub async fn unregister(&self, thread: &Thread) {
-        self.running.unregister(thread).await;
+    pub fn unregister(&self, thread: &Thread) {
+        self.running.unregister(thread);
     }
 
-    pub async fn current_task(&self, lua: &Lua) -> Option<Arc<Task>> {
-        self.running.get_task(&lua.current_thread()).await
+    pub fn current_task(&self, lua: &Lua) -> Option<Arc<Task>> {
+        self.running.get_task(&lua.current_thread())
+    }
+
+    pub fn working_dir(&self, lua: &Lua) -> PathBuf {
+        self.current_task(lua)
+            .map(|t| t.working_dir.clone())
+            .unwrap_or_else(|| self.directory.clone())
     }
 }
 
@@ -131,6 +142,7 @@ fn init_lua(lua: &Lua, taskfile: Taskfile, package_path: &str) -> Result<(), mlu
     package.set("path", new_package_path)?;
 
     lua.load_std_libs(StdLib::ALL_SAFE)?;
+    wrap_stdlib(lua)?;
     add_builtins(lua, &lua.globals())?;
 
     Ok(())
