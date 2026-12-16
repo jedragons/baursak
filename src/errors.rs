@@ -57,6 +57,9 @@ pub enum RunError {
     #[error("running task `{task}`: task `{search}` does not exist in current context")]
     DependencyNotFound { task: String, search: String },
 
+    #[error("dependency cycle detected: {0}")]
+    DependencyCycle(String),
+
     #[error("running task `{task}`: alias target `{target}` does not exist in current context")]
     AliasNotFound { task: String, target: String },
 

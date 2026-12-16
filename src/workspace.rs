@@ -193,7 +193,10 @@ async fn build_package_path(
     for dir in location.directory.ancestors() {
         for name in BAURSAK_DIRS {
             let candidate = dir.join(name);
-            if fs::metadata(&candidate).await.is_ok_and(|m| m.is_dir()) {
+            // Creating the cache must not change Lua's package.path on the next run.
+            if (dir == location.directory && *name == ".baursak")
+                || fs::metadata(&candidate).await.is_ok_and(|m| m.is_dir())
+            {
                 add(candidate);
             }
         }

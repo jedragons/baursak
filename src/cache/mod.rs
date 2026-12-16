@@ -1,8 +1,12 @@
 mod files;
+mod lua;
+mod trace;
+
+pub(crate) use lua::{Module, install};
+use trace::record_module;
+pub(crate) use trace::{ACTIVE, Call, Invocation, Scope, Trace};
 
 use std::{
-    collections::BTreeMap,
-    env,
     fs::{self, File, TryLockError},
     io,
     path::{Path, PathBuf},
@@ -12,14 +16,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tokio::task::spawn_blocking;
 
-use crate::{
-    shell,
-    task::{Task, TaskArgs},
-    taskfile::Taskfile,
-};
+use crate::{task::Task, taskfile::Taskfile};
 use files::{Files, Patterns};
 
-const SCHEMA: &str = "v1";
+const SCHEMA: &str = "v2";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -58,7 +58,7 @@ impl Config {
 }
 
 pub enum Lookup {
-    Hit,
+    Hit(Snapshot),
     Miss(Box<Pending>),
 }
 
@@ -78,18 +78,12 @@ impl Config {
         &self,
         taskfile: &Taskfile,
         task: &Task,
-        command: &str,
-        args: &TaskArgs,
+        snapshot: Snapshot,
+        force: bool,
     ) -> io::Result<Lookup> {
-        let key = digest((&taskfile.path, &task.name))?;
-        let path = taskfile
-            .directory
-            .join(".baursak/cache")
-            .join(SCHEMA)
-            .join(format!("{key}.json"));
+        let path = entry_path(taskfile, task)?;
         let lock = lock(&path).await?;
-        let fingerprint = self.fingerprint(taskfile, task, command, args)?;
-        let rerun = taskfile.rerun;
+        let rerun = taskfile.rerun || force;
         let entry = Pending {
             _lock: lock,
             path,
@@ -97,71 +91,66 @@ impl Config {
             inputs: Patterns::new(&self.inputs)?,
             outputs: Patterns::new(&self.outputs)?,
             mode: self.hash,
-            snapshot: Snapshot {
-                fingerprint,
-                inputs: Files::default(),
-                outputs: Files::default(),
-            },
+            snapshot,
         };
 
-        spawn_blocking(move || entry.check(rerun)).await?
-    }
-
-    fn fingerprint(
-        &self,
-        taskfile: &Taskfile,
-        task: &Task,
-        command: &str,
-        args: &TaskArgs,
-    ) -> io::Result<String> {
-        let mut environment = BTreeMap::new();
-        for name in &self.env {
-            let value = env::var_os(name).map(|value| value.into_encoded_bytes());
-            environment.insert(name, value);
-        }
-
-        // Keep arguments and environment values out of the stored snapshot.
-        let shell = shell::shell_path().as_os_str();
-        digest((
-            SCHEMA,
-            env!("CARGO_PKG_VERSION"),
-            env::consts::OS,
-            env::consts::ARCH,
-            shell.as_encoded_bytes(),
-            (&taskfile.path, &task.name),
-            taskfile.digest.as_bytes(),
-            command,
-            args,
-            &task.working_dir,
-            self,
-            environment,
-        ))
+        let file = taskfile.clone();
+        spawn_blocking(move || entry.check(rerun, Some(&file))).await?
     }
 }
 
+fn entry_path(file: &Taskfile, task: &Task) -> io::Result<PathBuf> {
+    let key = digest((&file.path, &task.name))?;
+    Ok(file
+        .directory
+        .join(".baursak/cache")
+        .join(SCHEMA)
+        .join(format!("{key}.json")))
+}
+
+// One outer Lua action can call any other cached task. Acquire this lock
+// before its entry lock and inherit it across run() to avoid AB/BA waits.
+pub(crate) async fn lua_lock(file: &Taskfile) -> io::Result<File> {
+    lock(
+        &file
+            .directory
+            .join(".baursak/cache")
+            .join(SCHEMA)
+            .join("lua"),
+    )
+    .await
+}
+
 impl Pending {
-    fn check(mut self, rerun: bool) -> io::Result<Lookup> {
+    pub fn take_trace(&mut self) -> Trace {
+        std::mem::take(&mut self.snapshot.trace)
+    }
+
+    fn check(mut self, rerun: bool, file: Option<&Taskfile>) -> io::Result<Lookup> {
         let previous = if rerun {
             None
         } else {
             Snapshot::load(&self.path)
         };
 
+        let old = previous.as_ref().map(|(_, snapshot)| snapshot);
         let mut inputs = self.inputs.scan(&self.cwd)?.files;
-        let outputs = self.candidate_outputs(previous.as_ref(), &inputs)?;
+        let outputs = self.candidate_outputs(old, &inputs)?;
 
-        let old_inputs = previous.as_ref().map(|snapshot| &snapshot.inputs);
+        let old_inputs = old.map(|snapshot| &snapshot.inputs);
         inputs.hash_all(&self.cwd, self.mode, old_inputs)?;
         self.snapshot.inputs = inputs;
 
-        if let (Some(old), Some(outputs)) = (previous, outputs)
+        if let (Some((checksum, mut old)), Some(outputs)) = (previous, outputs)
             && self.is_hit(&old, outputs)?
+            && file.is_none_or(|file| old.trace.valid(file, &self.snapshot.trace.calls))
         {
-            // Refresh changed timestamps so the next auto hit can skip reading the files.
-            if self.snapshot != old {
+            self.snapshot.trace = old.trace;
+            // Refresh changed timestamps, including those of nested outputs.
+            if digest(&self.snapshot)? != checksum {
                 self.snapshot.write(&self.path)?;
             }
-            return Ok(Lookup::Hit);
+            return Ok(Lookup::Hit(self.snapshot));
         }
 
         // Invalidate before spawning so failed or interrupted runs leave no entry.
@@ -205,49 +194,60 @@ impl Pending {
         Ok(true)
     }
 
-    pub async fn save(self: Box<Self>) -> io::Result<()> {
+    pub async fn save(mut self: Box<Self>, trace: Trace) -> io::Result<Option<Snapshot>> {
+        self.snapshot.trace = trace;
         spawn_blocking(move || self.save_if_stable()).await?
     }
 
-    fn save_if_stable(mut self) -> io::Result<()> {
+    fn save_if_stable(mut self) -> io::Result<Option<Snapshot>> {
         let mut outputs = self.outputs.scan(&self.cwd)?;
         if !outputs.all_matched {
-            return Ok(());
+            return Ok(None);
         }
         outputs.files.hash_all(&self.cwd, self.mode, None)?;
 
         // A command may have changed its own inputs while producing the outputs.
         let mut inputs = self.inputs.scan(&self.cwd)?.files;
         if !inputs.same_stamps(&self.snapshot.inputs) {
-            return Ok(());
+            return Ok(None);
         }
         if self.mode == Mode::Content {
             inputs.hash_all(&self.cwd, self.mode, None)?;
             if inputs != self.snapshot.inputs {
-                return Ok(());
+                return Ok(None);
             }
         }
 
         self.snapshot.outputs = outputs.files;
-        self.snapshot.write(&self.path)
+        self.snapshot.write(&self.path)?;
+        Ok(Some(self.snapshot))
     }
 }
 
-#[derive(Serialize, Deserialize, PartialEq)]
-struct Snapshot {
+#[derive(Default, Serialize, Deserialize, PartialEq)]
+pub(crate) struct Snapshot {
     fingerprint: String,
+    trace: Trace,
     inputs: Files,
     outputs: Files,
 }
 
 impl Snapshot {
-    fn load(path: &Path) -> Option<Self> {
+    pub fn from_trace(fingerprint: String, trace: Trace) -> Self {
+        Self {
+            fingerprint,
+            trace,
+            ..Self::default()
+        }
+    }
+
+    fn load(path: &Path) -> Option<(String, Self)> {
         let data = fs::read(path).ok()?;
         let (checksum, snapshot): (String, Self) = serde_json::from_slice(&data).ok()?;
         if checksum != digest(&snapshot).ok()? {
             return None;
         }
-        Some(snapshot)
+        Some((checksum, snapshot))
     }
 
     fn write(&self, path: &Path) -> io::Result<()> {
@@ -292,6 +292,7 @@ async fn lock(path: &Path) -> io::Result<File> {
 mod tests {
     use super::*;
     use files::HASHED_BYTES;
+    use std::env;
 
     #[test]
     fn unchanged_large_output_skips_content_reads_only_in_auto() {
@@ -312,19 +313,20 @@ mod tests {
             mode,
             snapshot: Snapshot {
                 fingerprint: "key".into(),
+                trace: Trace::default(),
                 inputs: Files::default(),
                 outputs: Files::default(),
             },
         };
 
-        let Lookup::Miss(initial) = entry(Mode::Auto).check(true).unwrap() else {
+        let Lookup::Miss(initial) = entry(Mode::Auto).check(true, None).unwrap() else {
             panic!("expected a cold cache");
         };
         initial.save_if_stable().unwrap();
         assert_eq!(HASHED_BYTES.take(), size + 1);
 
-        let check = |mode| entry(mode).check(false).unwrap();
-        assert!(matches!(check(Mode::Auto), Lookup::Hit));
+        let check = |mode| entry(mode).check(false, None).unwrap();
+        assert!(matches!(check(Mode::Auto), Lookup::Hit(_)));
         assert_eq!(HASHED_BYTES.take(), 0);
 
         File::options()
@@ -333,13 +335,13 @@ mod tests {
             .unwrap()
             .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_234_567_890))
             .unwrap();
-        assert!(matches!(check(Mode::Auto), Lookup::Hit));
+        assert!(matches!(check(Mode::Auto), Lookup::Hit(_)));
         assert_eq!(HASHED_BYTES.take(), size);
 
-        assert!(matches!(check(Mode::Auto), Lookup::Hit));
+        assert!(matches!(check(Mode::Auto), Lookup::Hit(_)));
         assert_eq!(HASHED_BYTES.take(), 0);
 
-        assert!(matches!(check(Mode::Content), Lookup::Hit));
+        assert!(matches!(check(Mode::Content), Lookup::Hit(_)));
         assert_eq!(HASHED_BYTES.take(), size + 1);
 
         fs::write(&input, "b").unwrap();

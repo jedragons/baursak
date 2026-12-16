@@ -30,6 +30,7 @@ impl Deref for Taskfile {
 pub struct TaskfileInner {
     pub lua: Lua,
     pub path: PathBuf,
+    pub modules: Mutex<Option<Vec<crate::cache::Module>>>,
     pub digest: blake3::Hash,
     pub rerun: bool,
     pub directory: PathBuf,
@@ -59,6 +60,7 @@ impl Taskfile {
         let taskfile = Self(Arc::new(TaskfileInner {
             lua: Lua::new(),
             path,
+            modules: Mutex::new(Some(Vec::new())),
             digest: blake3::hash(contents.as_bytes()),
             rerun,
             directory,
@@ -139,6 +141,7 @@ fn init_lua(lua: &Lua, taskfile: Taskfile, package_path: &str) -> Result<(), mlu
 
     wrap_stdlib(lua)?;
     add_builtins(lua, &lua.globals())?;
+    crate::cache::install(lua)?;
     Ok(())
 }
 

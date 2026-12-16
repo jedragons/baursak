@@ -17,11 +17,10 @@
 - [x] Quiet tasks
 - [x] Task aliases
 - [x] `--dump` flag that prints the current baursak file
-- [x] Local caching for shell tasks and `--rerun`
+- [x] Local caching for shell and Lua function tasks and `--rerun`
 
 ## Next
 
-- [ ] Cache Lua function tasks using bytecode and declared inputs
 - [ ] Default values for arguments
 - [ ] Validate task arguments (unknown and missing required args)
 - [ ] Load variables from `.env` files
