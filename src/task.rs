@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-use mlua::{Function, Lua, LuaSerdeExt as _, Value};
+use mlua::{Function, Lua, LuaSerdeExt as _, Thread, Value};
 use serde::Deserialize;
 
 use crate::{errors::RunError, shell, taskfile::Taskfile};
@@ -15,16 +15,15 @@ pub struct TaskMap {
 }
 
 impl TaskMap {
-    #[allow(unused)]
-    pub fn get(&self, id: &TaskId) -> Option<Arc<Task>> {
+    pub fn get(&self, name: &str) -> Option<Arc<Task>> {
         let tasks = self.tasks.read().unwrap();
         tasks
             .iter()
-            .find(|t| t.id == *id)
+            .find(|t| t.name == name)
             .or_else(|| {
                 tasks
                     .iter()
-                    .find(|t| t.aliases.iter().any(|alias| alias == &id.name))
+                    .find(|t| t.aliases.iter().any(|alias| alias == name))
             })
             .cloned()
     }
@@ -41,26 +40,15 @@ impl TaskMap {
             .find(|t| !t.private)
             .cloned()
     }
-}
 
-impl IntoIterator for TaskMap {
-    type Item = Arc<Task>;
-
-    type IntoIter = std::vec::IntoIter<Arc<Task>>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.tasks.read().unwrap().clone().into_iter()
-    }
-}
-
-#[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
-pub struct TaskId {
-    pub name: String,
-}
-
-impl TaskId {
-    pub fn new(name: String) -> Self {
-        Self { name }
+    pub fn public_tasks(&self) -> Vec<Arc<Task>> {
+        self.tasks
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|t| !t.private)
+            .cloned()
+            .collect()
     }
 }
 
@@ -76,15 +64,11 @@ pub enum TaskAction {
 #[derive(Debug, Default, Clone, Deserialize)]
 pub struct TaskMetadata {
     pub description: Option<String>,
-
-    #[serde(default = "Vec::new")]
+    #[serde(default)]
     pub args: Vec<String>,
-
-    #[serde(default = "Vec::new")]
+    #[serde(default)]
     pub depends: Vec<String>,
-
     pub working_dir: Option<PathBuf>,
-
     pub private: Option<bool>,
 
     pub quiet: Option<bool>,
@@ -119,7 +103,7 @@ fn parse_aliases(value: Value) -> mlua::Result<Vec<String>> {
 
 #[derive(Debug, Clone)]
 pub struct Task {
-    pub id: TaskId,
+    pub name: String,
     pub description: Option<String>,
     pub run: TaskAction,
     pub working_dir: PathBuf,
@@ -132,26 +116,25 @@ pub struct Task {
 
 impl Task {
     pub fn new_alias(
-        id: TaskId,
+        name: String,
         target: String,
         working_dir: PathBuf,
         doc_comment: Option<String>,
     ) -> mlua::Result<Self> {
-        if id.name.is_empty() {
+        if name.is_empty() {
             return Err(mlua::Error::external("alias name cannot be empty"));
         }
         if target.is_empty() {
             return Err(mlua::Error::external("alias target cannot be empty"));
         }
 
-        let description = doc_comment.as_deref().and_then(normalize_description);
-        let private = id.name.starts_with('_');
+        let private = name.starts_with('_');
 
         Ok(Task {
-            working_dir,
-            id,
-            description,
+            name,
+            description: doc_comment,
             run: TaskAction::Alias(target),
+            working_dir,
             depends: Vec::new(),
             args: Vec::new(),
             aliases: Vec::new(),
@@ -163,7 +146,7 @@ impl Task {
     pub fn from_lua(
         value: Value,
         lua: &Lua,
-        id: TaskId,
+        name: String,
         working_dir: PathBuf,
         doc_comment: Option<String>,
     ) -> mlua::Result<Self> {
@@ -207,20 +190,18 @@ impl Task {
             Some(dir) => dir,
             None => working_dir,
         };
-
         let description = match metadata.description {
             Some(raw) => normalize_description(&raw),
-            None => doc_comment.as_deref().and_then(normalize_description),
+            None => doc_comment,
         };
-
-        let private = metadata.private.unwrap_or_else(|| id.name.starts_with('_'));
+        let private = metadata.private.unwrap_or_else(|| name.starts_with('_'));
         let quiet = metadata.quiet.unwrap_or(false);
 
         Ok(Task {
-            working_dir,
-            id,
+            name,
             description,
             run: action,
+            working_dir,
             depends: metadata.depends,
             args: metadata.args,
             aliases,
@@ -237,61 +218,57 @@ impl Task {
     ) -> Result<(), RunError> {
         let task = resolve_alias(self, &tasks)?;
         let taskfile = Taskfile::get(&lua);
-        let args = args.into_task_args(&task);
-        let vars: HashMap<String, String> = std::env::vars().chain(args).collect();
-        let run = task.run.clone();
-        let depends = task.depends.clone();
-        let working_dir = task.working_dir.clone();
-        let name: Arc<str> = task.id.name.as_str().into();
+        let vars: HashMap<String, String> =
+            std::env::vars().chain(args.into_task_args(&task)).collect();
 
-        let tasks1 = depends
+        let depends = task
+            .depends
             .iter()
             .map(|depend| {
-                tasks.get(&TaskId::new(depend.clone())).ok_or_else(|| {
-                    RunError::DependencyNotFound {
-                        task: name.clone(),
-                        search: depend.as_str().into(),
-                    }
-                })
+                tasks
+                    .get(depend)
+                    .ok_or_else(|| RunError::DependencyNotFound {
+                        task: task.name.clone(),
+                        search: depend.clone(),
+                    })
             })
             .collect::<Result<Vec<_>, _>>()?;
 
-        let depends = tasks1;
-        futures::future::join_all(
+        futures::future::try_join_all(
             depends
                 .into_iter()
                 .map(|t| t.run(lua.clone(), tasks.clone(), ())),
         )
-        .await
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()?;
+        .await?;
 
-        match run {
+        match &task.run {
             TaskAction::None => {}
             TaskAction::Alias(_) => unreachable!("aliases are resolved before execution"),
 
             TaskAction::Function(function) => {
-                let map_err = |e: mlua::Error| RunError::Lua {
-                    task: name.clone(),
-                    error: e,
+                let map_err = |error: mlua::Error| RunError::Lua {
+                    task: task.name.clone(),
+                    error,
                 };
 
-                let thread = lua.create_thread(function).map_err(map_err)?;
+                let thread = lua.create_thread(function.clone()).map_err(map_err)?;
                 taskfile.register(thread.clone(), task.clone());
-                let result: Result<(), RunError> = match thread.clone().into_async((vars,)) {
-                    Ok(f) => f.await.map_err(map_err),
-                    Err(e) => Err(map_err(e)),
+                let _guard = RunningTaskGuard {
+                    taskfile: taskfile.clone(),
+                    thread: thread.clone(),
                 };
-                taskfile.unregister(&thread);
-                result?;
+                match thread.into_async::<()>((vars,)) {
+                    Ok(fut) => fut.await.map_err(map_err)?,
+                    Err(e) => return Err(map_err(e)),
+                }
             }
 
             TaskAction::Shell(original_cmd) => {
-                let cmd = subst::substitute(&original_cmd, &vars).map_err(|e| {
+                let cmd = subst::substitute(original_cmd, &vars).map_err(|error| {
                     RunError::SubstitutionError {
-                        task: name.clone(),
-                        error: e,
-                        command: original_cmd.as_str().into(),
+                        task: task.name.clone(),
+                        error,
+                        command: original_cmd.clone(),
                     }
                 })?;
 
@@ -299,52 +276,59 @@ impl Task {
                     println!("$ {cmd}");
                 }
 
-                let code =
-                    shell::run_cmd(&cmd, &working_dir)
-                        .await
-                        .map_err(|e| RunError::Shell {
-                            task: name.clone(),
-                            error: e,
-                            command: original_cmd.as_str().into(),
-                        })?;
+                let code = shell::run_cmd(&cmd, &task.working_dir)
+                    .await
+                    .map_err(|error| RunError::Shell {
+                        task: task.name.clone(),
+                        error,
+                        command: original_cmd.clone(),
+                    })?;
 
                 if code != 0 {
                     return Err(RunError::ExitCode {
-                        task: name.clone(),
+                        task: task.name.clone(),
                         code,
-                        command: original_cmd.as_str().into(),
+                        command: original_cmd.clone(),
                     });
                 }
             }
-        };
+        }
 
         Ok(())
     }
 }
 
+struct RunningTaskGuard {
+    taskfile: Taskfile,
+    thread: Thread,
+}
+
+impl Drop for RunningTaskGuard {
+    fn drop(&mut self) {
+        self.taskfile.unregister(&self.thread);
+    }
+}
+
 fn resolve_alias(task: Arc<Task>, tasks: &TaskMap) -> Result<Arc<Task>, RunError> {
-    let original_name: Arc<str> = task.id.name.as_str().into();
-    let mut visited = vec![task.id.name.clone()];
+    let original_name = task.name.clone();
+    let mut visited = vec![task.name.clone()];
     let mut current = task;
 
     while let TaskAction::Alias(target) = &current.run {
-        let next =
-            tasks
-                .get(&TaskId::new(target.clone()))
-                .ok_or_else(|| RunError::AliasNotFound {
-                    task: current.id.name.as_str().into(),
-                    target: target.as_str().into(),
-                })?;
+        let next = tasks.get(target).ok_or_else(|| RunError::AliasNotFound {
+            task: current.name.clone(),
+            target: target.clone(),
+        })?;
 
-        if visited.contains(&next.id.name) {
-            visited.push(next.id.name.clone());
+        if visited.contains(&next.name) {
+            visited.push(next.name.clone());
             return Err(RunError::AliasCycle {
                 task: original_name,
-                cycle: visited.join(" -> ").into(),
+                cycle: visited.join(" -> "),
             });
         }
 
-        visited.push(next.id.name.clone());
+        visited.push(next.name.clone());
         current = next;
     }
 
@@ -363,7 +347,7 @@ pub trait IntoTaskArgs {
 }
 
 impl IntoTaskArgs for HashMap<String, String> {
-    fn into_task_args(self, _metadata: &Task) -> HashMap<String, String> {
+    fn into_task_args(self, _task: &Task) -> HashMap<String, String> {
         // TODO: check against arguments
         self
     }
@@ -371,7 +355,7 @@ impl IntoTaskArgs for HashMap<String, String> {
 
 impl IntoTaskArgs for Vec<String> {
     fn into_task_args(self, task: &Task) -> HashMap<String, String> {
-        task.args.clone().into_iter().zip(self.to_vec()).collect()
+        task.args.iter().cloned().zip(self).collect()
     }
 }
 

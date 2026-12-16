@@ -20,7 +20,6 @@ use tokio::{
 use crate::{shell, taskfile::Taskfile};
 
 const TONUMBER_KEY: &str = "baursak.tonumber";
-
 const MAX_NUMERAL_LEN: usize = 200;
 
 pub fn wrap(lua: &Lua, globals: &Table) -> Result<()> {
@@ -51,9 +50,7 @@ async fn execute(lua: Lua, cmd: Option<LuaString>) -> Result<MultiValue> {
         return true.into_lua_multi(&lua);
     };
     let cwd = Taskfile::get(&lua).working_dir(&lua);
-    let cmd = cmd.to_str()?.to_string();
-
-    let mut command = shell::shell_command(&cmd).await;
+    let mut command = shell::shell_command(&cmd.to_str()?);
     match command.current_dir(cwd).status().await {
         Ok(status) => exec_result(&lua, status),
         Err(e) => io_error(&lua, e),
@@ -62,7 +59,6 @@ async fn execute(lua: Lua, cmd: Option<LuaString>) -> Result<MultiValue> {
 
 async fn popen(lua: Lua, (prog, mode): (LuaString, Option<LuaString>)) -> Result<MultiValue> {
     let cwd = Taskfile::get(&lua).working_dir(&lua);
-    let prog = prog.to_str()?.to_string();
     let readable = match mode.as_ref().map(|m| m.as_bytes()).as_deref() {
         None | Some(b"r") => true,
         Some(b"w") => false,
@@ -73,7 +69,7 @@ async fn popen(lua: Lua, (prog, mode): (LuaString, Option<LuaString>)) -> Result
         }
     };
 
-    let mut command = shell::shell_command(&prog).await;
+    let mut command = shell::shell_command(&prog.to_str()?);
     command.current_dir(cwd);
     if readable {
         command.stdout(Stdio::piped());
@@ -120,9 +116,8 @@ fn wrap_io_close(lua: &Lua, original: Function) -> Result<Function> {
         let original = original.clone();
         async move {
             if let Some(Value::UserData(ud)) = args.front()
-                && ud.is::<ProcessFile>()
+                && let Some(file) = ud.borrow::<ProcessFile>().ok().map(|f| f.clone())
             {
-                let file = ProcessFile::from_userdata(ud)?;
                 return file.close(&lua).await;
             }
             original.call::<MultiValue>(args)
@@ -143,20 +138,15 @@ struct ProcessFile {
 }
 
 impl ProcessFile {
-    fn from_userdata(ud: &AnyUserData) -> Result<Self> {
-        Ok(ud.borrow::<Self>()?.clone())
-    }
-
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
     }
 
-    fn open(ud: &AnyUserData) -> Result<Self> {
-        let file = Self::from_userdata(ud)?;
-        if file.is_closed() {
+    fn ensure_open(&self) -> Result<()> {
+        if self.is_closed() {
             return Err(mlua::Error::runtime("attempt to use a closed file"));
         }
-        Ok(file)
+        Ok(())
     }
 
     async fn close(&self, lua: &Lua) -> Result<MultiValue> {
@@ -176,45 +166,42 @@ impl ProcessFile {
 
 impl UserData for ProcessFile {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_async_function(
-            "read",
-            |lua, (this, formats): (AnyUserData, MultiValue)| async move {
-                let file = ProcessFile::open(&this)?;
-                let mut pipe = file.pipe.lock().await;
-                read_formats(&lua, &mut pipe, formats.into_iter().collect()).await
-            },
-        );
+        methods.add_async_method("read", |lua, this, formats: MultiValue| async move {
+            this.ensure_open()?;
+            let mut pipe = this.pipe.lock().await;
+            read_formats(&lua, &mut pipe, formats.into_iter().collect()).await
+        });
 
-        methods.add_function(
-            "lines",
-            |lua, (this, formats): (AnyUserData, MultiValue)| {
-                let file = ProcessFile::open(&this)?;
-                let formats: Vec<Value> = formats.into_iter().collect();
-                lua.create_async_function(move |lua, ()| {
-                    let file = file.clone();
-                    let formats = formats.clone();
-                    async move {
-                        if file.is_closed() {
-                            return Err(mlua::Error::runtime("file is already closed"));
-                        }
-                        let mut pipe = file.pipe.lock().await;
-                        let results = read_formats(&lua, &mut pipe, formats).await?;
-                        if results.front().is_none_or(Value::is_nil) {
-                            if let Some(Value::String(msg)) = results.get(1) {
-                                return Err(mlua::Error::runtime(msg.to_string_lossy()));
-                            }
-                            return Ok(MultiValue::new());
-                        }
-                        Ok(results)
+        methods.add_method("lines", |lua, this, formats: MultiValue| {
+            this.ensure_open()?;
+            let file = this.clone();
+            let formats: Vec<Value> = formats.into_iter().collect();
+            lua.create_async_function(move |lua, ()| {
+                let file = file.clone();
+                let formats = formats.clone();
+                async move {
+                    if file.is_closed() {
+                        return Err(mlua::Error::runtime("file is already closed"));
                     }
-                })
-            },
-        );
+                    let mut pipe = file.pipe.lock().await;
+                    let results = read_formats(&lua, &mut pipe, formats).await?;
+                    if results.front().is_none_or(Value::is_nil) {
+                        if let Some(Value::String(msg)) = results.get(1) {
+                            return Err(mlua::Error::runtime(msg.to_string_lossy()));
+                        }
+                        return Ok(MultiValue::new());
+                    }
+                    Ok(results)
+                }
+            })
+        });
 
         methods.add_async_function(
             "write",
             |lua, (this, args): (AnyUserData, Variadic<Value>)| async move {
-                let file = ProcessFile::open(&this)?;
+                let file = this.borrow::<ProcessFile>()?.clone();
+                file.ensure_open()?;
+
                 let mut chunks = Vec::with_capacity(args.len());
                 for (i, arg) in args.into_iter().enumerate() {
                     match &arg {
@@ -246,9 +233,9 @@ impl UserData for ProcessFile {
             },
         );
 
-        methods.add_async_function("flush", |lua, this: AnyUserData| async move {
-            let file = ProcessFile::open(&this)?;
-            let mut pipe = file.pipe.lock().await;
+        methods.add_async_method("flush", |lua, this, ()| async move {
+            this.ensure_open()?;
+            let mut pipe = this.pipe.lock().await;
             if let Some(writer) = pipe.writer.as_mut()
                 && let Err(e) = writer.flush().await
             {
@@ -257,38 +244,80 @@ impl UserData for ProcessFile {
             true.into_lua_multi(&lua)
         });
 
-        methods.add_async_function("close", |lua, this: AnyUserData| async move {
-            ProcessFile::from_userdata(&this)?.close(&lua).await
-        });
+        methods.add_async_method(
+            "close",
+            |lua, this, ()| async move { this.close(&lua).await },
+        );
 
-        methods.add_function("seek", |lua, (this, _): (AnyUserData, MultiValue)| {
-            ProcessFile::open(&this)?;
+        methods.add_method("seek", |lua, this, _: MultiValue| {
+            this.ensure_open()?;
             (Value::Nil, "Illegal seek", 29).into_lua_multi(lua)
         });
 
-        methods.add_function("setvbuf", |lua, (this, _): (AnyUserData, MultiValue)| {
-            ProcessFile::open(&this)?;
+        methods.add_method("setvbuf", |lua, this, _: MultiValue| {
+            this.ensure_open()?;
             true.into_lua_multi(lua)
         });
 
-        methods.add_async_meta_function(
-            MetaMethod::Close,
-            |lua, (this, _): (AnyUserData, MultiValue)| async move {
-                let file = ProcessFile::from_userdata(&this)?;
-                if !file.is_closed() {
-                    file.close(&lua).await?;
-                }
-                Ok(())
-            },
-        );
+        methods.add_async_meta_method(MetaMethod::Close, |lua, this, _: MultiValue| async move {
+            if !this.is_closed() {
+                this.close(&lua).await?;
+            }
+            Ok(())
+        });
 
         methods.add_meta_method(MetaMethod::ToString, |_, this, ()| {
             Ok(if this.is_closed() {
-                "file (closed)".to_string()
+                "file (closed)".to_owned()
             } else {
                 format!("file ({:p})", Arc::as_ptr(&this.pipe))
             })
         });
+    }
+}
+
+type Reader = BufReader<ChildStdout>;
+
+enum ReadFormat {
+    Number,
+    Line { keep_newline: bool },
+    All,
+    Count(u64),
+}
+
+fn parse_format(format: &Value, index: usize) -> Result<ReadFormat> {
+    let invalid = || {
+        mlua::Error::runtime(format!(
+            "bad argument #{} to 'read' (invalid format)",
+            index + 1
+        ))
+    };
+
+    match format {
+        Value::Integer(n) => Ok(ReadFormat::Count(*n as u64)),
+        Value::Number(n) => {
+            if n.fract() != 0.0 || *n < i64::MIN as f64 || *n >= 2f64.powi(63) {
+                return Err(mlua::Error::runtime(format!(
+                    "bad argument #{} to 'read' (number has no integer representation)",
+                    index + 1
+                )));
+            }
+            Ok(ReadFormat::Count(*n as i64 as u64))
+        }
+        Value::String(s) => {
+            let bytes = s.as_bytes();
+            let spec = bytes.strip_prefix(b"*").unwrap_or(&bytes);
+            match spec.first() {
+                Some(b'n') => Ok(ReadFormat::Number),
+                Some(b'l') => Ok(ReadFormat::Line {
+                    keep_newline: false,
+                }),
+                Some(b'L') => Ok(ReadFormat::Line { keep_newline: true }),
+                Some(b'a') => Ok(ReadFormat::All),
+                _ => Err(invalid()),
+            }
+        }
+        _ => Err(invalid()),
     }
 }
 
@@ -297,125 +326,83 @@ async fn read_formats(lua: &Lua, pipe: &mut Pipe, formats: Vec<Value>) -> Result
         return bad_file_descriptor(lua);
     };
 
-    let formats = if formats.is_empty() {
-        vec![Value::String(lua.create_string("l")?)]
+    let parsed = if formats.is_empty() {
+        vec![ReadFormat::Line {
+            keep_newline: false,
+        }]
     } else {
         formats
+            .iter()
+            .enumerate()
+            .map(|(i, f)| parse_format(f, i))
+            .collect::<Result<Vec<_>>>()?
     };
 
     let mut results = MultiValue::new();
-    for (i, format) in formats.iter().enumerate() {
-        let result = match format {
-            Value::Integer(n) => read_count(lua, reader, *n as u64).await,
-            Value::Number(n) => {
-                if n.fract() != 0.0 || *n < i64::MIN as f64 || *n >= 2f64.powi(63) {
-                    return Err(mlua::Error::runtime(format!(
-                        "bad argument #{} to 'read' (number has no integer representation)",
-                        i + 1
-                    )));
+    for format in parsed {
+        let value = match format {
+            ReadFormat::Number => match read_numeral(reader).await {
+                Ok(Some(buf)) => {
+                    let tonumber: Function = lua.named_registry_value(TONUMBER_KEY)?;
+                    tonumber.call::<Value>(lua.create_string(&buf)?)?
                 }
-                read_count(lua, reader, *n as i64 as u64).await
-            }
-            Value::String(s) => {
-                let bytes = s.as_bytes();
-                let format = bytes.strip_prefix(b"*").unwrap_or(&bytes);
-                match format.first() {
-                    Some(b'n') => read_number(lua, reader).await,
-                    Some(b'l') => read_line(lua, reader, false).await,
-                    Some(b'L') => read_line(lua, reader, true).await,
-                    Some(b'a') => read_all(lua, reader).await,
-                    _ => return Err(invalid_format(i)),
+                Ok(None) => Value::Nil,
+                Err(e) => return io_error(lua, e),
+            },
+            format => {
+                let bytes = match format {
+                    ReadFormat::Line { keep_newline } => read_line(reader, keep_newline).await,
+                    ReadFormat::All => read_all(reader).await.map(Some),
+                    ReadFormat::Count(n) => read_count(reader, n).await,
+                    ReadFormat::Number => unreachable!(),
+                };
+                match bytes {
+                    Ok(Some(buf)) => Value::String(lua.create_string(&buf)?),
+                    Ok(None) => Value::Nil,
+                    Err(e) => return io_error(lua, e),
                 }
             }
-            _ => return Err(invalid_format(i)),
         };
 
-        match result {
-            Ok(value) => {
-                let stop = value.is_nil();
-                results.push_back(value);
-                if stop {
-                    break;
-                }
-            }
-            Err(ReadError::Io(e)) => return io_error(lua, e),
-            Err(ReadError::Lua(e)) => return Err(e),
+        let is_nil = value.is_nil();
+        results.push_back(value);
+        if is_nil {
+            break;
         }
     }
 
     Ok(results)
 }
 
-enum ReadError {
-    Io(io::Error),
-    Lua(mlua::Error),
-}
-
-impl From<io::Error> for ReadError {
-    fn from(e: io::Error) -> Self {
-        Self::Io(e)
-    }
-}
-
-impl From<mlua::Error> for ReadError {
-    fn from(e: mlua::Error) -> Self {
-        Self::Lua(e)
-    }
-}
-
-type Reader = BufReader<ChildStdout>;
-
-fn invalid_format(i: usize) -> mlua::Error {
-    mlua::Error::runtime(format!(
-        "bad argument #{} to 'read' (invalid format)",
-        i + 1
-    ))
-}
-
-async fn read_line(
-    lua: &Lua,
-    reader: &mut Reader,
-    keep_newline: bool,
-) -> std::result::Result<Value, ReadError> {
+async fn read_line(reader: &mut Reader, keep_newline: bool) -> io::Result<Option<Vec<u8>>> {
     let mut buf = Vec::new();
     if reader.read_until(b'\n', &mut buf).await? == 0 {
-        return Ok(Value::Nil);
+        return Ok(None);
     }
     if !keep_newline && buf.last() == Some(&b'\n') {
         buf.pop();
     }
-    Ok(Value::String(lua.create_string(&buf)?))
+    Ok(Some(buf))
 }
 
-async fn read_all(lua: &Lua, reader: &mut Reader) -> std::result::Result<Value, ReadError> {
+async fn read_all(reader: &mut Reader) -> io::Result<Vec<u8>> {
     let mut buf = Vec::new();
     reader.read_to_end(&mut buf).await?;
-    Ok(Value::String(lua.create_string(&buf)?))
+    Ok(buf)
 }
 
-async fn read_count(
-    lua: &Lua,
-    reader: &mut Reader,
-    count: u64,
-) -> std::result::Result<Value, ReadError> {
+async fn read_count(reader: &mut Reader, count: u64) -> io::Result<Option<Vec<u8>>> {
     if count == 0 {
         let at_eof = reader.fill_buf().await?.is_empty();
-        return Ok(if at_eof {
-            Value::Nil
-        } else {
-            Value::String(lua.create_string("")?)
-        });
+        return Ok((!at_eof).then(Vec::new));
     }
 
     let mut buf = Vec::new();
     (&mut *reader).take(count).read_to_end(&mut buf).await?;
-    if buf.is_empty() {
-        return Ok(Value::Nil);
-    }
-    Ok(Value::String(lua.create_string(&buf)?))
+    Ok((!buf.is_empty()).then_some(buf))
 }
 
-async fn read_number(lua: &Lua, reader: &mut Reader) -> std::result::Result<Value, ReadError> {
+async fn read_numeral(reader: &mut Reader) -> io::Result<Option<Vec<u8>>> {
     let mut numeral = Numeral {
         reader,
         buf: Vec::new(),
@@ -448,13 +435,7 @@ async fn read_number(lua: &Lua, reader: &mut Reader) -> std::result::Result<Valu
         numeral.digits(false).await?;
     }
 
-    if numeral.buf.len() >= MAX_NUMERAL_LEN {
-        return Ok(Value::Nil);
-    }
-
-    let tonumber: Function = lua.named_registry_value(TONUMBER_KEY)?;
-    let text = lua.create_string(&numeral.buf)?;
-    Ok(tonumber.call::<Value>(text)?)
+    Ok((numeral.buf.len() < MAX_NUMERAL_LEN).then_some(numeral.buf))
 }
 
 struct Numeral<'a> {
@@ -517,10 +498,9 @@ fn exec_result(lua: &Lua, status: ExitStatus) -> Result<MultiValue> {
 fn io_error(lua: &Lua, error: io::Error) -> Result<MultiValue> {
     let errno = error.raw_os_error().unwrap_or(0);
     let message = error.to_string();
-    let message = match message.rfind(" (os error ") {
-        Some(i) => &message[..i],
-        None => &message,
-    };
+    let message = message
+        .rsplit_once(" (os error ")
+        .map_or(message.as_str(), |(m, _)| m);
     (Value::Nil, message, errno).into_lua_multi(lua)
 }
 

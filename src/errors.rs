@@ -1,146 +1,27 @@
-use std::{error::Error, fmt, io, ops::Deref, path::Path, process::Termination, sync::Arc};
+use std::{io, path::PathBuf};
 
-pub struct BaursakError(Box<ErrorInner>);
+#[derive(Debug, thiserror::Error)]
+pub enum BaursakError {
+    #[error("error: {message}: {source}")]
+    Io {
+        message: String,
+        #[source]
+        source: io::Error,
+    },
+
+    #[error("error: {0}")]
+    Workspace(#[from] WorkspaceError),
+
+    #[error("error: {0}")]
+    Run(#[from] RunError),
+}
 
 impl BaursakError {
-    pub fn from_io(error: io::Error, message: &str) -> Self {
-        ErrorInner {
-            message: Some(message.into()),
-            kind: ErrorKind::Io(error),
-            source: None,
+    pub fn io(source: io::Error, message: impl Into<String>) -> Self {
+        Self::Io {
+            message: message.into(),
+            source,
         }
-        .into()
-    }
-
-    #[allow(unused)]
-    pub fn from_lua(error: mlua::Error, message: &str) -> Self {
-        ErrorInner {
-            message: Some(message.into()),
-            kind: ErrorKind::Lua(error),
-            source: None,
-        }
-        .into()
-    }
-
-    pub fn from_workspace(error: WorkspaceError) -> Self {
-        ErrorInner {
-            message: None,
-            kind: ErrorKind::Workspace(error),
-            source: None,
-        }
-        .into()
-    }
-
-    // TODO: task errors print "error running task `x`: ..." without the "error: " prefix every other error has
-    pub fn from_run(error: RunError) -> Self {
-        let task = match &error {
-            RunError::Lua { task, .. } => Some(task),
-            RunError::DependencyNotFound { task, .. } => Some(task),
-            RunError::AliasNotFound { task, .. } => Some(task),
-            RunError::AliasCycle { task, .. } => Some(task),
-            RunError::Shell { task, .. } => Some(task),
-            RunError::ExitCode { task, .. } => Some(task),
-            RunError::SubstitutionError { task, .. } => Some(task),
-            _ => None,
-        };
-
-        let message = task.map(|t| format!("error running task `{t}`").into());
-        ErrorInner {
-            message,
-            kind: ErrorKind::Run(error),
-            source: None,
-        }
-        .into()
-    }
-
-    #[allow(unused)]
-    pub fn from_other(error: Box<dyn Error + Send + Sync + 'static>, message: &str) -> Self {
-        ErrorInner {
-            message: Some(message.into()),
-            kind: ErrorKind::Other(error),
-            source: None,
-        }
-        .into()
-    }
-}
-
-impl std::error::Error for BaursakError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self.source.as_deref() {
-            Some(source) => Some(source),
-            None => match &self.kind {
-                ErrorKind::Io(error) => Some(error),
-                ErrorKind::Lua(error) => Some(error),
-                ErrorKind::Workspace(error) => Some(error),
-                ErrorKind::Run(error) => Some(error),
-                ErrorKind::Other(error) => Some(error.deref()),
-            },
-        }
-    }
-}
-
-impl Deref for BaursakError {
-    type Target = ErrorInner;
-
-    fn deref(&self) -> &Self::Target {
-        self.0.as_ref()
-    }
-}
-
-// TODO: dead code: `source` is always None; `Lua`/`Other` kinds, `from_lua`/`from_other` and the clap leftovers are unused
-pub struct ErrorInner {
-    message: Option<Arc<str>>,
-    kind: ErrorKind,
-    source: Option<Box<dyn Error + Send + Sync + 'static>>,
-}
-
-enum ErrorKind {
-    Io(io::Error),
-    #[allow(unused)]
-    Lua(mlua::Error),
-    Run(RunError),
-    Workspace(WorkspaceError),
-    #[allow(unused)]
-    Other(Box<dyn Error + Send + Sync + 'static>),
-}
-
-impl Termination for BaursakError {
-    fn report(self) -> std::process::ExitCode {
-        let code = 1;
-
-        code.into()
-    }
-}
-
-// TODO: always print "error: " here, then the optional message, and remove the hardcoded "error: " from `from_io` messages in main.rs
-impl fmt::Display for BaursakError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let msg = match &self.message {
-            Some(message) => format!("{message}: "),
-            None => "error: ".to_owned(),
-        };
-
-        let msg = match &self.kind {
-            ErrorKind::Io(error) => format!("{msg}{error:#}"),
-            ErrorKind::Lua(error) => format!("{msg}{error:#}"),
-            ErrorKind::Workspace(error) => format!("{msg}{error:#}"),
-            ErrorKind::Run(error) => format!("{msg}{error:#}"),
-            ErrorKind::Other(error) => format!("{msg}{error:#}"),
-        };
-
-        write!(f, "{msg}")
-    }
-}
-
-impl fmt::Debug for BaursakError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{self}")
-    }
-}
-
-impl From<ErrorInner> for BaursakError {
-    fn from(value: ErrorInner) -> Self {
-        Self(Box::new(value))
     }
 }
 
@@ -153,60 +34,62 @@ pub enum WorkspaceError {
     NoTaskFileFound,
 
     #[error("{0:?} is a directory")]
-    TaskFileIsDir(Arc<Path>),
+    TaskFileIsDir(PathBuf),
 
     #[error("could not create Lua environment: {0:#}")]
     CreatingLuaEnvironment(mlua::Error),
 
     #[error("{0:?} does not exist")]
-    SpecifiedScriptDoesNotExist(Arc<Path>),
+    SpecifiedScriptDoesNotExist(PathBuf),
 
     #[error("could not read task file {1:?}: {0}")]
-    ReadingScript(io::Error, Arc<Path>),
+    ReadingScript(io::Error, PathBuf),
 
     #[error("{0:#}")]
-    ExecutingScript(mlua::Error, Arc<Path>),
+    ExecutingScript(mlua::Error),
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
-    #[error("{error:#}")]
-    Lua { task: Arc<str>, error: mlua::Error },
+    #[error("running task `{task}`: {error:#}")]
+    Lua { task: String, error: mlua::Error },
 
-    #[error("task `{search}` does not exist in current context")]
-    DependencyNotFound { task: Arc<str>, search: Arc<str> },
+    #[error("running task `{task}`: task `{search}` does not exist in current context")]
+    DependencyNotFound { task: String, search: String },
 
-    #[error("alias target `{target}` does not exist in current context")]
-    AliasNotFound { task: Arc<str>, target: Arc<str> },
+    #[error("running task `{task}`: alias target `{target}` does not exist in current context")]
+    AliasNotFound { task: String, target: String },
 
-    #[error("alias cycle detected: {cycle}")]
-    AliasCycle { task: Arc<str>, cycle: Arc<str> },
+    #[error("running task `{task}`: alias cycle detected: {cycle}")]
+    AliasCycle { task: String, cycle: String },
 
     #[error("task `{task}` does not exist in current context")]
-    TaskNotFound { task: Arc<str> },
+    TaskNotFound { task: String },
 
     #[error("task `{task}` is private")]
-    TaskIsPrivate { task: Arc<str> },
+    TaskIsPrivate { task: String },
 
-    #[error("could not spawn shell command {command:?}: {error}")]
+    #[error("running task `{task}`: could not spawn shell command {command:?}: {error}")]
     Shell {
-        task: Arc<str>,
+        task: String,
         error: io::Error,
-        command: Arc<str>,
+        command: String,
     },
 
-    #[error("command {command:?} exited with non-zero exit code {code}")]
+    #[error("running task `{task}`: command {command:?} exited with non-zero exit code {code}")]
     ExitCode {
-        task: Arc<str>,
+        task: String,
         code: i32,
-        command: Arc<str>,
+        command: String,
     },
 
-    #[error("could not substitute variables in command {command:?}: {error}")]
+    #[error(
+        "running task `{task}`: could not substitute variables in command {command:?}: {error}"
+    )]
     SubstitutionError {
-        task: Arc<str>,
+        task: String,
         error: subst::Error,
-        command: Arc<str>,
+        command: String,
     },
 
     #[error("there are no tasks defined")]

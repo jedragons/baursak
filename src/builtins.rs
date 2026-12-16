@@ -1,14 +1,9 @@
 use std::{collections::HashMap, env};
 
-use anyhow::anyhow;
 use mlua::{Lua, LuaSerdeExt, Result, Table, Value, Variadic};
 use serde::Deserialize;
 
-use crate::{
-    shell,
-    task::{Task, TaskId},
-    taskfile::Taskfile,
-};
+use crate::{shell, task::Task, taskfile::Taskfile};
 
 pub fn add_builtins(lua: &Lua, t: &Table) -> Result<()> {
     t.set("task", lua.create_function(self::task)?)?;
@@ -33,23 +28,17 @@ fn doc_comment_for_caller(lua: &Lua, taskfile: &Taskfile) -> Option<String> {
 
 fn task(lua: &Lua, (name, task): (String, Value)) -> Result<()> {
     let taskfile = Taskfile::get(lua);
-    let tasks = taskfile.tasks();
-    let directory = taskfile.directory.clone();
     let doc_comment = doc_comment_for_caller(lua, &taskfile);
-    let id = TaskId::new(name);
-    let task = Task::from_lua(task, lua, id, directory, doc_comment)?;
-    tasks.insert(task);
+    let task = Task::from_lua(task, lua, name, taskfile.directory.clone(), doc_comment)?;
+    taskfile.tasks.insert(task);
     Ok(())
 }
 
 fn alias(lua: &Lua, (name, target): (String, String)) -> Result<()> {
     let taskfile = Taskfile::get(lua);
-    let tasks = taskfile.tasks();
-    let directory = taskfile.directory.clone();
     let doc_comment = doc_comment_for_caller(lua, &taskfile);
-    let id = TaskId::new(name);
-    let task = Task::new_alias(id, target, directory, doc_comment)?;
-    tasks.insert(task);
+    let task = Task::new_alias(name, target, taskfile.directory.clone(), doc_comment)?;
+    taskfile.tasks.insert(task);
     Ok(())
 }
 
@@ -76,43 +65,41 @@ async fn sh(lua: Lua, cmd: Value) -> Result<()> {
             shell::run_cmd(&string_cmd, &cwd).await?
         }
         LuaCommand::Table(table) => {
-            string_cmd = shlex::try_join(table.iter().map(|s| s.as_str()))
+            string_cmd = shlex::try_join(table.iter().map(String::as_str))
                 .map_err(|_| mlua::Error::external("Could not execute command with NUL bytes"))?;
 
-            let (program, args) = table
-                .split_at_checked(1)
-                .ok_or_else(|| mlua::Error::external("Could not execute empty command"))?;
+            let Some((program, args)) = table.split_first() else {
+                return Err(mlua::Error::external("Could not execute empty command"));
+            };
 
             if !quiet {
                 println!("$ {string_cmd}");
             }
-            shell::run_program(&program[0], args, &cwd).await?
+            shell::run_program(program, args, &cwd).await?
         }
     };
 
     if code != 0 {
-        let msg = format!("command {string_cmd:?} exited with non-zero exit code {code}");
-        return Err(mlua::Error::external(msg));
+        return Err(mlua::Error::external(format!(
+            "command {string_cmd:?} exited with non-zero exit code {code}"
+        )));
     }
 
     Ok(())
 }
 
 async fn run(lua: Lua, (name, args): (String, Option<HashMap<String, String>>)) -> Result<()> {
-    let taskfile = Taskfile::get(&lua);
-    let tasks = taskfile.tasks().clone();
+    let tasks = Taskfile::get(&lua).tasks.clone();
 
     tasks
-        .get(&TaskId::new(name.clone()))
+        .get(&name)
         .ok_or_else(|| {
             mlua::Error::external(format!("task `{name}` does not exist in current context"))
         })?
         .run(lua, tasks, args.unwrap_or_default())
         .await
         // TODO: a failure in the inner task is reported under the name of the outer task that called `run()`
-        .map_err(mlua::Error::external)?;
-
-    Ok(())
+        .map_err(mlua::Error::external)
 }
 
 fn is_plat(_lua: &Lua, platforms: Variadic<String>) -> Result<bool> {
@@ -150,7 +137,7 @@ fn is_plat(_lua: &Lua, platforms: Variadic<String>) -> Result<bool> {
             "hurd" => cfg!(target_os = "hurd"),
             "redox" => cfg!(target_os = "redox"),
             "nto" => cfg!(target_os = "nto"),
-            _ => return Err(anyhow::anyhow!("Unknown platform {p}").into()),
+            _ => return Err(mlua::Error::external(format!("Unknown platform {p}"))),
         };
     }
 
@@ -158,24 +145,21 @@ fn is_plat(_lua: &Lua, platforms: Variadic<String>) -> Result<bool> {
 }
 
 fn has_cmd(_lua: &Lua, cmds: Variadic<String>) -> Result<bool> {
-    let mut result = true;
-    for cmd in cmds {
-        result &= which::which(cmd).is_ok();
-    }
-    Ok(result)
+    Ok(cmds.into_iter().all(|cmd| which::which(cmd).is_ok()))
 }
 
 fn assert_cmd(_lua: &Lua, cmds: Variadic<String>) -> Result<()> {
-    let mut not_available = Vec::new();
-    for cmd in cmds {
-        if which::which(&cmd).is_err() {
-            not_available.push(cmd);
-        }
-    }
+    let not_available: Vec<_> = cmds
+        .into_iter()
+        .filter(|cmd| which::which(cmd).is_err())
+        .collect();
 
     if not_available.is_empty() {
         Ok(())
     } else {
-        Err(anyhow!("Commands are not available: {}", not_available.join(",")).into())
+        Err(mlua::Error::external(format!(
+            "Commands are not available: {}",
+            not_available.join(",")
+        )))
     }
 }

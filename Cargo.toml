@@ -13,11 +13,9 @@ name = "bk"
 path = "src/main.rs"
 
 [dependencies]
-anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive"] }
 futures = "0.3.34"
-lazy_static = "1.5.1"
-mlua = { version = "0.12.2", features = ["anyhow", "async", "lua55", "macros", "mlua_derive", "send", "serde", "serialize", "vendored"] }
+mlua = { version = "0.12.2", features = ["async", "lua55", "send", "serde", "vendored"] }
 serde = { version = "1.0.229", features = ["derive"] }
 shlex = "2.0.1"
 subst = "0.3.8"

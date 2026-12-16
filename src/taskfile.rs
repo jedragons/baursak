@@ -29,115 +29,59 @@ impl Deref for Taskfile {
 #[derive(Debug)]
 pub struct TaskfileInner {
     pub lua: Lua,
-    pub path: PathBuf,
     pub directory: PathBuf,
     pub tasks: TaskMap,
-    running: Running,
-    sources: Mutex<HashMap<String, Option<Arc<Vec<String>>>>>,
-}
-
-#[derive(Debug, Default)]
-struct Running(Mutex<Vec<(Thread, Arc<Task>)>>);
-
-impl Running {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn register(&self, thread: Thread, task: Arc<Task>) {
-        self.0.lock().unwrap().push((thread, task));
-    }
-
-    pub fn unregister(&self, thread: &Thread) {
-        self.0.lock().unwrap().retain(|(t, _)| t != thread);
-    }
-
-    pub fn get_task(&self, thread: &Thread) -> Option<Arc<Task>> {
-        self.0
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(t, _)| t == thread)
-            .map(|(_, task)| task.clone())
-    }
-}
-
-pub struct TaskfileLoadOptions {
-    pub path: PathBuf,
-    pub directory: PathBuf,
-    pub package_path: String,
+    running: Mutex<Vec<(Thread, Arc<Task>)>>,
+    sources: Mutex<HashMap<String, Option<Vec<String>>>>,
 }
 
 impl Taskfile {
-    pub fn new(path: PathBuf, directory: PathBuf) -> Self {
-        Self(Arc::new(TaskfileInner {
-            lua: Lua::new(),
-            path,
-            directory,
-            tasks: TaskMap::default(),
-            running: Running::new(),
-            sources: Mutex::new(HashMap::new()),
-        }))
-    }
-
-    pub async fn load(options: TaskfileLoadOptions) -> Result<Self, WorkspaceError> {
-        let TaskfileLoadOptions {
-            path,
-            directory,
-            package_path,
-        } = options;
-
+    pub async fn load(
+        path: PathBuf,
+        directory: PathBuf,
+        package_path: &str,
+    ) -> Result<Self, WorkspaceError> {
         let contents = fs::read_to_string(&path)
             .await
-            .map_err(|e| WorkspaceError::ReadingScript(e, path.as_path().into()))?;
+            .map_err(|e| WorkspaceError::ReadingScript(e, path.clone()))?;
 
-        let taskfile = Taskfile::new(path, directory);
+        let chunk_name = format!("@{}", path.to_string_lossy());
+        let mut sources = HashMap::new();
+        sources.insert(
+            chunk_name.clone(),
+            Some(contents.lines().map(str::to_owned).collect()),
+        );
 
-        let chunk_name = format!("@{}", taskfile.path.to_string_lossy());
-        taskfile.cache_source(chunk_name.clone(), &contents);
+        let taskfile = Self(Arc::new(TaskfileInner {
+            lua: Lua::new(),
+            directory,
+            tasks: TaskMap::default(),
+            running: Mutex::default(),
+            sources: Mutex::new(sources),
+        }));
 
-        let lua = &taskfile.lua;
-
-        init_lua(lua, taskfile.clone(), &package_path)
+        init_lua(&taskfile.lua, taskfile.clone(), package_path)
             .map_err(WorkspaceError::CreatingLuaEnvironment)?;
 
-        lua.load(contents)
+        taskfile
+            .lua
+            .load(contents)
             .set_name(chunk_name)
             .exec_async()
             .await
-            .map_err(|e| WorkspaceError::ExecutingScript(e, taskfile.path.as_path().into()))?;
+            .map_err(WorkspaceError::ExecutingScript)?;
 
         Ok(taskfile)
     }
 
-    fn cache_source(&self, source: String, contents: &str) {
-        let lines: Vec<String> = contents.lines().map(str::to_owned).collect();
-        self.sources
-            .lock()
-            .unwrap()
-            .insert(source, Some(Arc::new(lines)));
-    }
-
-    fn source_lines(&self, source: &str) -> Option<Arc<Vec<String>>> {
-        if let Some(cached) = self.sources.lock().unwrap().get(source) {
-            return cached.clone();
-        }
-
-        let path = source.strip_prefix('@')?;
-        let lines = std::fs::read_to_string(path)
-            .ok()
-            .map(|contents| Arc::new(contents.lines().map(str::to_owned).collect()));
-
-        self.sources
-            .lock()
-            .unwrap()
-            .insert(source.to_owned(), lines.clone());
-        lines
-    }
-
     pub fn doc_comment_at(&self, source: &str, line: usize) -> Option<String> {
-        let lines = self.source_lines(source)?;
-        extract_doc_comment(&lines, line)
+        let mut sources = self.sources.lock().unwrap();
+        let lines = sources.entry(source.to_owned()).or_insert_with(|| {
+            let path = source.strip_prefix('@')?;
+            let contents = std::fs::read_to_string(path).ok()?;
+            Some(contents.lines().map(str::to_owned).collect())
+        });
+        extract_doc_comment(lines.as_deref()?, line)
     }
 
     pub fn get(lua: &Lua) -> Self {
@@ -146,20 +90,22 @@ impl Taskfile {
             .expect("App data should be in lua state")
     }
 
-    pub fn tasks(&self) -> &TaskMap {
-        &self.tasks
-    }
-
     pub fn register(&self, thread: Thread, task: Arc<Task>) {
-        self.running.register(thread, task);
+        self.running.lock().unwrap().push((thread, task));
     }
 
     pub fn unregister(&self, thread: &Thread) {
-        self.running.unregister(thread);
+        self.running.lock().unwrap().retain(|(t, _)| t != thread);
     }
 
     pub fn current_task(&self, lua: &Lua) -> Option<Arc<Task>> {
-        self.running.get_task(&lua.current_thread())
+        let current = lua.current_thread();
+        self.running
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(t, _)| *t == current)
+            .map(|(_, task)| task.clone())
     }
 
     pub fn working_dir(&self, lua: &Lua) -> PathBuf {
@@ -171,23 +117,21 @@ impl Taskfile {
 
 fn init_lua(lua: &Lua, taskfile: Taskfile, package_path: &str) -> Result<(), mlua::Error> {
     lua.set_app_data(taskfile);
-
     lua.load_std_libs(StdLib::ALL_SAFE)?;
 
     if !package_path.is_empty() {
         let package: Table = lua.globals().get("package")?;
-        let current_package_path: String = package.get("path")?;
-        let new_package_path = if current_package_path.is_empty() {
+        let current: String = package.get("path")?;
+        let combined = if current.is_empty() {
             package_path.to_owned()
         } else {
-            format!("{package_path};{current_package_path}")
+            format!("{package_path};{current}")
         };
-        package.set("path", new_package_path)?;
+        package.set("path", combined)?;
     }
 
     wrap_stdlib(lua)?;
     add_builtins(lua, &lua.globals())?;
-
     Ok(())
 }
 
@@ -196,19 +140,15 @@ fn extract_doc_comment(lines: &[String], line: usize) -> Option<String> {
         return None;
     }
 
-    let mut doc_lines = Vec::new();
-    for raw_line in lines[..line - 1].iter().rev() {
-        let trimmed = raw_line.trim_start();
-        let Some(rest) = trimmed.strip_prefix("---") else {
-            break;
-        };
-        if rest.starts_with('-') {
-            break;
-        }
-        doc_lines.push(rest);
-    }
-
-    doc_lines
+    lines[..line - 1]
+        .iter()
+        .rev()
+        .map_while(|raw| {
+            raw.trim_start()
+                .strip_prefix("---")
+                .filter(|rest| !rest.starts_with('-'))
+        })
+        .collect::<Vec<_>>()
         .into_iter()
         .rev()
         .map(str::trim)
