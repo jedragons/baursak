@@ -431,3 +431,5 @@ alias("b", "a")
 
 #[path = "cli/cache.rs"]
 mod cache;
+#[path = "cli/dotenv.rs"]
+mod dotenv;

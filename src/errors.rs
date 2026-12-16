@@ -51,6 +51,9 @@ pub enum WorkspaceError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
+    #[error("running task `{task}`: {error}")]
+    Dotenv { task: String, error: io::Error },
+
     #[error("running task `{task}`: {error:#}")]
     Lua { task: String, error: mlua::Error },
 

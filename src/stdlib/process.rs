@@ -17,7 +17,7 @@ use tokio::{
     sync::Mutex,
 };
 
-use crate::{shell, taskfile::Taskfile};
+use crate::{dotenv::Environment, shell, taskfile::Taskfile};
 
 const TONUMBER_KEY: &str = "baursak.tonumber";
 const MAX_NUMERAL_LEN: usize = 200;
@@ -39,6 +39,15 @@ pub fn wrap(lua: &Lua, globals: &Table) -> Result<()> {
     }
 
     if let Some(os) = globals.get::<Option<Table>>("os")? {
+        os.set(
+            "getenv",
+            lua.create_function(|lua, name: String| {
+                Environment::current(lua)?
+                    .get(&name)
+                    .map(|value| lua.create_string(value.as_encoded_bytes()))
+                    .transpose()
+            })?,
+        )?;
         os.set("execute", lua.create_async_function(execute)?)?;
     }
 
@@ -50,7 +59,7 @@ async fn execute(lua: Lua, cmd: Option<LuaString>) -> Result<MultiValue> {
         return true.into_lua_multi(&lua);
     };
     let cwd = Taskfile::get(&lua).working_dir(&lua);
-    let mut command = shell::shell_command(&cmd.to_str()?);
+    let mut command = shell::shell_command(&cmd.to_str()?, &Environment::current(&lua)?);
     match command.current_dir(cwd).status().await {
         Ok(status) => exec_result(&lua, status),
         Err(e) => io_error(&lua, e),
@@ -69,7 +78,7 @@ async fn popen(lua: Lua, (prog, mode): (LuaString, Option<LuaString>)) -> Result
         }
     };
 
-    let mut command = shell::shell_command(&prog.to_str()?);
+    let mut command = shell::shell_command(&prog.to_str()?, &Environment::current(&lua)?);
     command.current_dir(cwd);
     if readable {
         command.stdout(Stdio::piped());

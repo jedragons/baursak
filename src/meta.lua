@@ -7,6 +7,7 @@
 ---@field hash? "auto"|"content" Defaults to "auto".
 
 ---@class Task
+---@field dotenv? string|false Replace the taskfile default with one file or disable loading.
 ---@field cache? TaskCache Shell command or Lua function. Requires inputs or env.
 ---@field run string|function|nil
 ---@field description string|nil
@@ -17,6 +18,13 @@
 ---@field public private boolean|nil
 ---@field quiet boolean|nil
 local Task = {}
+
+---Select a required file relative to the defining taskfile. The last call applies
+---to all tasks, even those defined earlier. Without a call, .env is optional.
+---Taskfile-level reads use the selection in effect at the time of the read.
+---Inherited variables always win, including empty values.
+---@param path string
+function dotenv(path) end
 
 ---Define a new task
 ---@param name string

@@ -9,6 +9,7 @@ use crate::{errors::BaursakError, task::TaskAction, workspace::Workspace};
 
 mod builtins;
 mod cache;
+mod dotenv;
 mod errors;
 mod shell;
 mod stdlib;
