@@ -39,6 +39,25 @@ impl Workspace {
         Self::load_from_locations(locations).await
     }
 
+    pub async fn read_current_file(file: Option<&Path>) -> Result<String, WorkspaceError> {
+        let locations = match file {
+            Some(file) => get_all_taskfiles_from_file(file).await?,
+            None => {
+                let current_dir = env::current_dir().map_err(WorkspaceError::GetCurrentDir)?;
+                get_all_taskfiles(current_dir).await?
+            }
+        };
+
+        let location = locations
+            .into_iter()
+            .next()
+            .ok_or(WorkspaceError::NoTaskFileFound)?;
+
+        fs::read_to_string(&location.file)
+            .await
+            .map_err(|e| WorkspaceError::ReadingScript(e, location.file.as_path().into()))
+    }
+
     async fn load_from_locations(locations: Vec<TaskfileLocation>) -> Result<Self, WorkspaceError> {
         let mut tasktree = Vec::new();
         for (i, location) in locations.iter().enumerate() {

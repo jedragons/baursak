@@ -14,6 +14,7 @@
 - [x] Allow `require`-ing Lua modules from baursak directories
 - [x] Private tasks
 - [x] Show task descriptions in `--list`
+- [x] `--dump` flag that prints the current baursak file
 
 ## Next
 
@@ -46,4 +47,3 @@
 - [ ] Run tasks by glob pattern
 - [ ] Task templates
 - [ ] Task confirmation prompt
-- [ ] `--dump` flag that prints the current baursak file

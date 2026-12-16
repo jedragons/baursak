@@ -45,6 +45,7 @@ Options:
 Commands:
       --list
       --definitions
+      --dump
 ```
 
 # License

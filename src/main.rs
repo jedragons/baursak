@@ -46,6 +46,9 @@ struct Subcommand {
 
     #[arg(long, help_heading = Self::HEADING)]
     definitions: bool,
+
+    #[arg(long, help_heading = Self::HEADING)]
+    dump: bool,
 }
 
 impl Subcommand {
@@ -69,6 +72,14 @@ async fn run_main() -> Result<(), BaursakError> {
     std::env::set_current_dir(&cli.directory).map_err(|e| {
         BaursakError::from_io(e, &format!("error: could not cd into {:?}", cli.directory))
     })?;
+
+    if cli.subcommand.dump {
+        let contents = Workspace::read_current_file(cli.file.as_deref())
+            .await
+            .map_err(BaursakError::from_workspace)?;
+        print!("{contents}");
+        return Ok(());
+    }
 
     let workspace = match cli.file {
         Some(file) => Workspace::load_from_file(file).await,
