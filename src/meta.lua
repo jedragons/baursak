@@ -7,7 +7,7 @@
 ---@field hash? "auto"|"content" Defaults to "auto".
 
 ---@class Task
----@field cache? TaskCache Shell commands only. Requires inputs or env.
+---@field cache? TaskCache Shell command or Lua function. Requires inputs or env.
 ---@field run string|function|nil
 ---@field description string|nil
 ---@field aliases string|string[]|nil

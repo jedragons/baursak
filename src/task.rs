@@ -1,4 +1,5 @@
 use std::{
+    cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap},
     path::PathBuf,
     sync::{Arc, RwLock},
@@ -8,7 +9,7 @@ use mlua::{Function, Lua, LuaSerdeExt as _, Thread, Value};
 use serde::Deserialize;
 
 use crate::{
-    cache::{Config, Lookup},
+    cache::{self, ACTIVE, Call, Config, Invocation, Lookup, Scope, Snapshot, Trace},
     errors::RunError,
     shell,
     taskfile::Taskfile,
@@ -189,10 +190,9 @@ impl Task {
         let metadata = metadata.unwrap_or_default();
 
         if let Some(config) = &metadata.cache {
-            if !matches!(action, TaskAction::Shell(_)) {
+            if matches!(action, TaskAction::None) {
                 return Err(mlua::Error::external(format!(
-                    "task `{name}`: cache requires a shell command, \
-                     Lua functions and tasks without run are unsupported"
+                    "task `{name}`: cache requires a shell command or Lua function"
                 )));
             }
             config
@@ -236,86 +236,189 @@ impl Task {
         tasks: TaskMap,
         args: impl Into<TaskArgs>,
     ) -> Result<(), RunError> {
-        let task = resolve_alias(self, &tasks)?;
-        let taskfile = Taskfile::get(&lua);
-        let args = args.into();
-        let vars: HashMap<String, String> = std::env::vars().chain(args.bind(&task)).collect();
+        self.execute(lua, tasks, args.into(), self.name.clone())
+            .await
+            .map(|_| ())
+    }
 
-        let depends = task
+    pub(crate) async fn execute(
+        self: &Arc<Self>,
+        lua: Lua,
+        tasks: TaskMap,
+        args: TaskArgs,
+        target: String,
+    ) -> Result<Option<Call>, RunError> {
+        let task = resolve_alias(self.clone(), &tasks)?;
+        let (mut stack, locked, parent_tracked) = Scope::parent();
+        if stack.contains(&task.name) {
+            stack.push(task.name.clone());
+            return Err(RunError::DependencyCycle(stack.join(" -> ")));
+        }
+        stack.push(task.name.clone());
+        let tracked = task.cache.is_some() || parent_tracked;
+        let scope = Scope {
+            stack,
+            locked: Cell::new(locked),
+            trace: RefCell::new(tracked.then(Trace::default)),
+        };
+        ACTIVE
+            .scope(scope, task.run_scoped(lua, tasks, args, target))
+            .await
+    }
+
+    async fn run_scoped(
+        self: &Arc<Self>,
+        lua: Lua,
+        tasks: TaskMap,
+        args: TaskArgs,
+        target: String,
+    ) -> Result<Option<Call>, RunError> {
+        let (locked, tracked) = ACTIVE.with(|s| (s.locked.get(), s.trace.borrow().is_some()));
+        let depends = self.dependencies(&lua, &tasks, locked).await?;
+        let vars: HashMap<String, String> = std::env::vars().chain(args.bind(self)).collect();
+        let variables = Variables {
+            vars: &vars,
+            names: RefCell::default(),
+        };
+        let command = if let TaskAction::Shell(cmd) = &self.run {
+            Some(subst::substitute(cmd, &variables).map_err(|error| {
+                RunError::SubstitutionError {
+                    task: self.name.clone(),
+                    error,
+                    command: cmd.clone(),
+                }
+            })?)
+        } else {
+            None
+        };
+
+        if !tracked {
+            self.action(lua, vars, command).await?;
+            return Ok(None);
+        }
+        let file = Taskfile::get(&lua);
+        let cache_error = |error| RunError::Cache {
+            task: self.name.clone(),
+            error,
+        };
+        let _guard =
+            if !locked && self.cache.is_some() && matches!(self.run, TaskAction::Function(_)) {
+                ACTIVE.with(|s| s.locked.set(true));
+                Some(cache::lua_lock(&file).await.map_err(cache_error)?)
+            } else {
+                None
+            };
+
+        let invocation =
+            Invocation::new(&args, variables.names.into_inner()).map_err(cache_error)?;
+        let fingerprint = invocation.fingerprint(&file, self);
+        let reusable = fingerprint.is_some() && depends.is_some();
+        let fingerprint = fingerprint.unwrap_or_default();
+        let mut trace = Trace::default();
+        trace.calls = depends.unwrap_or_default();
+
+        let (pending, trace) = if let Some(config) = &self.cache {
+            match config
+                .lookup(
+                    &file,
+                    self,
+                    Snapshot::from_trace(fingerprint.clone(), trace),
+                    !reusable,
+                )
+                .await
+                .map_err(cache_error)?
+            {
+                Lookup::Hit(hit) => {
+                    println!("[cached] {}", self.name);
+                    return Ok(Some(invocation.finish(target, hit)));
+                }
+                Lookup::Miss(mut entry) => {
+                    let trace = entry.take_trace();
+                    (Some(entry), trace)
+                }
+            }
+        } else {
+            (None, trace)
+        };
+
+        ACTIVE.with(|s| *s.trace.borrow_mut() = reusable.then_some(trace));
+        self.action(lua, vars, command).await?;
+        let Some(trace) = ACTIVE.with(|s| s.trace.take()) else {
+            return Ok(None);
+        };
+        let result = if let Some(entry) = pending {
+            entry.save(trace).await.map_err(cache_error)?
+        } else {
+            Some(Snapshot::from_trace(fingerprint, trace))
+        };
+        Ok(result.map(|s| invocation.finish(target, s)))
+    }
+
+    async fn dependencies(
+        &self,
+        lua: &Lua,
+        tasks: &TaskMap,
+        locked: bool,
+    ) -> Result<Option<Vec<Call>>, RunError> {
+        let depends = self
             .depends
             .iter()
-            .map(|depend| {
-                tasks
-                    .get(depend)
-                    .ok_or_else(|| RunError::DependencyNotFound {
-                        task: task.name.clone(),
-                        search: depend.clone(),
-                    })
+            .map(|name| {
+                tasks.get(name).map(|t| (t, name.clone())).ok_or_else(|| {
+                    RunError::DependencyNotFound {
+                        task: self.name.clone(),
+                        search: name.clone(),
+                    }
+                })
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let futures = depends.into_iter().map(|(task, name)| async move {
+            Box::pin(task.execute(lua.clone(), tasks.clone(), TaskArgs::default(), name)).await
+        });
+        let calls = if locked {
+            // Siblings under the same Lua lock can themselves call each other.
+            let mut calls = Vec::new();
+            for future in futures {
+                calls.push(future.await?);
+            }
+            calls
+        } else {
+            futures::future::try_join_all(futures).await?
+        };
+        Ok(calls.into_iter().collect())
+    }
 
-        futures::future::try_join_all(
-            depends
-                .into_iter()
-                .map(|t| t.run(lua.clone(), tasks.clone(), TaskArgs::default())),
-        )
-        .await?;
-
-        match &task.run {
-            TaskAction::None => {}
+    async fn action(
+        self: &Arc<Self>,
+        lua: Lua,
+        vars: HashMap<String, String>,
+        command: Option<String>,
+    ) -> Result<(), RunError> {
+        match &self.run {
+            TaskAction::None => Ok(()),
             TaskAction::Alias(_) => unreachable!("aliases are resolved before execution"),
-
             TaskAction::Function(function) => {
                 let map_err = |error: mlua::Error| RunError::Lua {
-                    task: task.name.clone(),
+                    task: self.name.clone(),
                     error,
                 };
-
+                let taskfile = Taskfile::get(&lua);
                 let thread = lua.create_thread(function.clone()).map_err(map_err)?;
-                taskfile.register(thread.clone(), task.clone());
+                taskfile.register(thread.clone(), self.clone());
                 let _guard = RunningTaskGuard {
-                    taskfile: taskfile.clone(),
+                    taskfile,
                     thread: thread.clone(),
                 };
-                match thread.into_async::<()>((vars,)) {
-                    Ok(fut) => fut.await.map_err(map_err)?,
-                    Err(e) => return Err(map_err(e)),
-                }
-            }
-
-            TaskAction::Shell(original_cmd) => {
-                let cmd = subst::substitute(original_cmd, &vars).map_err(|error| {
-                    RunError::SubstitutionError {
-                        task: task.name.clone(),
-                        error,
-                        command: original_cmd.clone(),
-                    }
-                })?;
-
-                let Some(config) = &task.cache else {
-                    return task.run_shell(original_cmd, &cmd).await;
-                };
-
-                let cache_error = |error| RunError::Cache {
-                    task: task.name.clone(),
-                    error,
-                };
-                let lookup = config
-                    .lookup(&taskfile, &task, &cmd, &args)
+                thread
+                    .into_async::<()>((vars,))
+                    .map_err(map_err)?
                     .await
-                    .map_err(cache_error)?;
-
-                match lookup {
-                    Lookup::Hit => println!("[cached] {}", task.name),
-                    Lookup::Miss(entry) => {
-                        task.run_shell(original_cmd, &cmd).await?;
-                        entry.save().await.map_err(cache_error)?;
-                    }
-                }
+                    .map_err(map_err)
+            }
+            TaskAction::Shell(original_cmd) => {
+                self.run_shell(original_cmd, &command.unwrap()).await
             }
         }
-
-        Ok(())
     }
 
     async fn run_shell(&self, original_cmd: &str, cmd: &str) -> Result<(), RunError> {
@@ -343,6 +446,22 @@ impl Task {
     }
 }
 
+// Keep the names read by substitution so a dynamic child can be checked
+// against the environment without saving its argument values.
+struct Variables<'a> {
+    vars: &'a HashMap<String, String>,
+    names: RefCell<Vec<String>>,
+}
+
+impl<'a> subst::VariableMap<'a> for Variables<'_> {
+    type Value = &'a String;
+
+    fn get(&'a self, key: &str) -> Option<Self::Value> {
+        self.names.borrow_mut().push(key.to_owned());
+        self.vars.get(key)
+    }
+}
+
 struct RunningTaskGuard {
     taskfile: Taskfile,
     thread: Thread,
@@ -354,7 +473,7 @@ impl Drop for RunningTaskGuard {
     }
 }
 
-fn resolve_alias(task: Arc<Task>, tasks: &TaskMap) -> Result<Arc<Task>, RunError> {
+pub(crate) fn resolve_alias(task: Arc<Task>, tasks: &TaskMap) -> Result<Arc<Task>, RunError> {
     let original_name = task.name.clone();
     let mut visited = vec![task.name.clone()];
     let mut current = task;

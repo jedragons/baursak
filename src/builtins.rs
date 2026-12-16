@@ -91,15 +91,25 @@ async fn sh(lua: Lua, cmd: Value) -> Result<()> {
 async fn run(lua: Lua, (name, args): (String, Option<HashMap<String, String>>)) -> Result<()> {
     let tasks = Taskfile::get(&lua).tasks.clone();
 
-    tasks
-        .get(&name)
-        .ok_or_else(|| {
-            mlua::Error::external(format!("task `{name}` does not exist in current context"))
-        })?
-        .run(lua, tasks, args.unwrap_or_default())
-        .await
-        // TODO: a failure in the inner task is reported under the name of the outer task that called `run()`
-        .map_err(mlua::Error::external)
+    let Some(task) = tasks.get(&name) else {
+        crate::cache::Scope::record(None);
+        return Err(mlua::Error::external(format!(
+            "task `{name}` does not exist in current context"
+        )));
+    };
+    let result = task
+        .execute(lua, tasks, args.unwrap_or_default().into(), name)
+        .await;
+    match result {
+        Ok(call) => {
+            crate::cache::Scope::record(call);
+            Ok(())
+        }
+        Err(error) => {
+            crate::cache::Scope::record(None);
+            Err(mlua::Error::external(error))
+        }
+    }
 }
 
 fn is_plat(_lua: &Lua, platforms: Variadic<String>) -> Result<bool> {

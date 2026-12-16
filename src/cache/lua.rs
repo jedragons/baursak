@@ -1,0 +1,246 @@
+//! Hash Lua values without invoking user code. Visiting the whole _ENV costs
+//! some extra misses, but also covers computed global names and rawget.
+use std::{collections::HashMap, fs, path::PathBuf};
+
+use mlua::{Function, Lua, Table, Value, ffi};
+use serde::{Deserialize, Serialize};
+
+use super::digest;
+
+#[derive(Default)]
+pub(crate) struct Builtins {
+    // Keep references alive so Lua cannot recycle an identity after reassignment.
+    known: HashMap<usize, (usize, Value)>,
+    searchers: Vec<Function>,
+}
+
+impl Builtins {
+    pub fn capture(lua: &Lua) -> mlua::Result<Self> {
+        let mut builtins = Self::default();
+        builtins.visit(Value::Table(lua.globals()))?;
+        let package: Table = lua.globals().raw_get("package")?;
+        builtins.searchers = package.raw_get("searchers")?;
+        Ok(builtins)
+    }
+
+    fn visit(&mut self, value: Value) -> mlua::Result<()> {
+        if !matches!(
+            value,
+            Value::Table(_) | Value::Function(_) | Value::UserData(_)
+        ) {
+            return Ok(());
+        }
+        let id = value.to_pointer() as usize;
+        if self.known.contains_key(&id) {
+            return Ok(());
+        }
+        self.known.insert(id, (self.known.len(), value.clone()));
+        if let Value::Table(table) = value {
+            for (_, child) in entries(&table)? {
+                self.visit(child)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn scalar(value: &Value) -> Option<Vec<u8>> {
+    let (tag, bytes) = match value {
+        Value::Nil => (0, vec![]),
+        Value::Boolean(v) => (1, vec![*v as u8]),
+        Value::Integer(v) => (2, v.to_le_bytes().to_vec()),
+        Value::Number(v) => (3, v.to_bits().to_le_bytes().to_vec()),
+        Value::String(v) => (4, v.as_bytes().to_vec()),
+        _ => return None,
+    };
+    let mut encoded = vec![tag];
+    encoded.extend(bytes);
+    Some(encoded)
+}
+
+fn entries(table: &Table) -> mlua::Result<Vec<(Vec<u8>, Value)>> {
+    let mut entries = Vec::new();
+    table.for_each(|key: Value, value: Value| {
+        let key = scalar(&key).ok_or_else(|| mlua::Error::external("opaque table key"))?;
+        entries.push((key, value));
+        Ok(())
+    })?;
+    entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    Ok(entries)
+}
+
+pub(super) fn signature(lua: &Lua, value: Value) -> Option<String> {
+    let builtins = lua.app_data_ref::<Builtins>()?;
+    let mut graph = Graph {
+        lua,
+        builtins: &builtins,
+        seen: HashMap::new(),
+        cells: HashMap::new(),
+        hash: blake3::Hasher::new(),
+    };
+    graph.visit(value, 0)?;
+    Some(graph.hash.finalize().to_string())
+}
+
+struct Graph<'a> {
+    lua: &'a Lua,
+    builtins: &'a Builtins,
+    seen: HashMap<usize, usize>,
+    cells: HashMap<usize, usize>,
+    hash: blake3::Hasher,
+}
+
+impl Graph<'_> {
+    fn field(&mut self, tag: u8, data: &[u8]) {
+        self.hash.update(&[tag]);
+        self.hash.update(&(data.len() as u64).to_le_bytes());
+        self.hash.update(data);
+    }
+
+    fn visit(&mut self, value: Value, depth: usize) -> Option<()> {
+        if depth > 64 {
+            return None;
+        }
+        if let Some(bytes) = scalar(&value) {
+            self.field(b's', &bytes);
+            return Some(());
+        }
+
+        let id = value.to_pointer() as usize;
+        if !matches!(value, Value::Table(_))
+            && let Some((index, _)) = self.builtins.known.get(&id)
+        {
+            self.field(b'b', &index.to_le_bytes());
+            return Some(());
+        }
+        if let Some(index) = self.seen.get(&id) {
+            self.field(b'r', &index.to_le_bytes());
+            return Some(());
+        }
+        self.seen.insert(id, self.seen.len());
+
+        match value {
+            Value::Table(table) if table.metatable().is_none() => {
+                let entries = entries(&table).ok()?;
+                self.field(b't', &entries.len().to_le_bytes());
+                for (key, child) in entries {
+                    self.field(b'k', &key);
+                    self.visit(child, depth + 1)?;
+                }
+            }
+            Value::Function(function) => {
+                let info = function.info();
+                if info.what == "C" {
+                    return None;
+                }
+                self.field(b'f', &function.dump(true));
+                self.field(b'n', &[info.num_upvalues]);
+                for i in 1..=info.num_upvalues {
+                    // SAFETY: exec_raw puts the function at -1 and reserves
+                    // space. The index comes from this Lua closure's nups.
+                    // Neither operation calls Lua or exposes the debug library.
+                    let mut cell = 0;
+                    let upvalue = unsafe {
+                        self.lua
+                            .exec_raw::<Value>(&function, |state| {
+                                cell = ffi::lua_upvalueid(state, -1, i.into()) as usize;
+                                if !ffi::lua_getupvalue(state, -1, i.into()).is_null() {
+                                    ffi::lua_remove(state, -2);
+                                } else {
+                                    cell = 0;
+                                }
+                            })
+                            .ok()?
+                    };
+                    if cell == 0 {
+                        return None;
+                    }
+                    // Distinguish shared upvalues from equal independent values.
+                    let next = self.cells.len();
+                    let index = *self.cells.entry(cell).or_insert(next);
+                    self.field(b'u', &index.to_le_bytes());
+                    self.visit(upvalue, depth + 1)?;
+                }
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Module {
+    name: String,
+    signature: String,
+}
+
+impl Module {
+    fn read(lua: &Lua, name: String) -> Option<Self> {
+        let package: Table = lua.globals().raw_get("package").ok()?;
+        // Reproduce only standard Lua file search. Custom loaders, preloads,
+        // and metatables may resolve names using arbitrary code.
+        let builtins = lua.app_data_ref::<Builtins>()?;
+        let searchers: Table = package.raw_get("searchers").ok()?;
+        let preload: Table = package.raw_get("preload").ok()?;
+        if package.metatable().is_some()
+            || searchers.metatable().is_some()
+            || preload.metatable().is_some()
+            || !preload.raw_get::<Value>(name.as_str()).ok()?.is_nil()
+            || searchers.raw_len() != builtins.searchers.len()
+        {
+            return None;
+        }
+        for (i, standard) in builtins.searchers.iter().enumerate() {
+            if searchers.raw_get::<Function>(i + 1).ok()? != *standard {
+                return None;
+            }
+        }
+        let path: String = package.raw_get("path").ok()?;
+        let stem = name.replace('.', std::path::MAIN_SEPARATOR_STR);
+        let file = path
+            .split(';')
+            .map(|p| PathBuf::from(p.replace('?', &stem)))
+            .find(|p| p.is_file())?;
+        let contents = fs::read(&file).ok()?;
+        let signature = digest((file, blake3::hash(&contents).as_bytes())).ok()?;
+        Some(Self { name, signature })
+    }
+
+    pub fn unchanged(&self, lua: &Lua) -> bool {
+        Self::read(lua, self.name.clone()).as_ref() == Some(self)
+    }
+}
+
+pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
+    let globals = lua.globals();
+    let require: Function = globals.raw_get("require")?;
+    globals.raw_set(
+        "require",
+        lua.create_function(move |lua, args: mlua::MultiValue| {
+            if super::ACTIVE
+                .try_with(|s| s.trace.borrow().is_none())
+                .unwrap_or(false)
+            {
+                return require.call::<mlua::MultiValue>(args);
+            }
+            let module = args
+                .front()
+                .and_then(Value::as_string)
+                .and_then(|s| s.to_str().ok())
+                .and_then(|s| Module::read(lua, s.to_owned()));
+            let result = require.call::<mlua::MultiValue>(args);
+            // An opaque export cannot be inspected on a subsequent hit.
+            let module = module.filter(|_| {
+                result
+                    .as_ref()
+                    .ok()
+                    .and_then(|values| values.front())
+                    .is_some_and(|value| signature(lua, value.clone()).is_some())
+            });
+            super::record_module(lua, module);
+            result
+        })?,
+    )?;
+    lua.set_app_data(Builtins::capture(lua)?);
+    Ok(())
+}
