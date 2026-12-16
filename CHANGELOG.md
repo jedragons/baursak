@@ -35,3 +35,4 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - Private tasks via `private = true` or a leading `_` in the task name (`private = false` overrides `_`): hidden from `--list`, skipped as the default task, and only callable via `depends` or `run()`
 - Task descriptions in `--list`, defined via the `description` task field or `---` Lua doc comments directly above `task(...)` (first non-empty line, aligned with `#`)
 - `--dump` flag to print the current baursak file
+- Quiet tasks (`quiet = true`) suppressing `$ ...` command echoing in shell tasks and `sh()` calls

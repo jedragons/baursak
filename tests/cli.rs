@@ -127,3 +127,81 @@ fn dump_errors_when_file_missing() {
         );
     }
 }
+
+#[test]
+fn quiet_tasks_suppress_command_echo_and_respect_run_boundaries() {
+    let dir = TempDir::new("quiet");
+    dir.write(
+        "baursak.lua",
+        r#"
+task("loud_shell", [[echo "loud-shell-out"]])
+
+task("quiet_shell", {
+    quiet = true,
+    run = [[echo "quiet-shell-out"]],
+})
+
+task("quiet_fn", {
+    quiet = true,
+    run = function()
+        sh([[echo "fn-str-out"]])
+        sh({ "echo", "fn-tbl-out" })
+    end,
+})
+
+task("loud_callee", [[echo "callee-loud"]])
+
+task("quiet_callee", {
+    quiet = true,
+    run = function()
+        sh([[echo "callee-quiet"]])
+    end,
+})
+
+task("quiet_calls_loud", {
+    quiet = true,
+    run = function()
+        sh([[echo "outer-quiet"]])
+        run("loud_callee")
+    end,
+})
+
+task("loud_calls_quiet", function()
+    sh([[echo "outer-loud"]])
+    run("quiet_callee")
+end)
+"#,
+    );
+
+    let loud = bk_in(dir.path(), &["loud_shell"]);
+    assert!(loud.status.success(), "stderr: {}", stderr(&loud));
+    assert!(stdout(&loud).contains("$ echo \"loud-shell-out\""));
+    assert!(stdout(&loud).contains("loud-shell-out"));
+
+    let quiet = bk_in(dir.path(), &["quiet_shell"]);
+    assert!(quiet.status.success(), "stderr: {}", stderr(&quiet));
+    assert!(!stdout(&quiet).contains("$ "));
+    assert_eq!(stdout(&quiet).trim(), "quiet-shell-out");
+
+    let quiet_fn = bk_in(dir.path(), &["quiet_fn"]);
+    assert!(quiet_fn.status.success(), "stderr: {}", stderr(&quiet_fn));
+    assert!(!stdout(&quiet_fn).contains("$ "));
+    assert!(stdout(&quiet_fn).contains("fn-str-out"));
+    assert!(stdout(&quiet_fn).contains("fn-tbl-out"));
+
+    let q_to_l = bk_in(dir.path(), &["quiet_calls_loud"]);
+    assert!(q_to_l.status.success(), "stderr: {}", stderr(&q_to_l));
+    let q_to_l_out = stdout(&q_to_l);
+    assert!(!q_to_l_out.contains("$ echo \"outer-quiet\""));
+    assert!(q_to_l_out.contains("outer-quiet"));
+    assert!(q_to_l_out.contains("$ echo \"callee-loud\""));
+    assert!(q_to_l_out.contains("callee-loud"));
+
+    let l_to_q = bk_in(dir.path(), &["loud_calls_quiet"]);
+    assert!(l_to_q.status.success(), "stderr: {}", stderr(&l_to_q));
+    let l_to_q_out = stdout(&l_to_q);
+    assert!(l_to_q_out.contains("$ echo \"outer-loud\""));
+    assert!(l_to_q_out.contains("outer-loud"));
+    assert!(!l_to_q_out.contains("$ echo \"callee-quiet\""));
+    assert!(l_to_q_out.contains("callee-quiet"));
+}

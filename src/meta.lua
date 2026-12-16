@@ -7,6 +7,7 @@
 ---@field args string[]|nil
 ---@field working_dir string|nil
 ---@field public private boolean|nil
+---@field quiet boolean|nil
 local Task = {}
 
 ---Define a new task

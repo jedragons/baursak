@@ -81,6 +81,8 @@ pub struct TaskMetadata {
     pub working_dir: Option<PathBuf>,
 
     pub private: Option<bool>,
+
+    pub quiet: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -92,6 +94,7 @@ pub struct Task {
     pub depends: Vec<String>,
     pub args: Vec<String>,
     pub private: bool,
+    pub quiet: bool,
 }
 
 impl Task {
@@ -140,6 +143,7 @@ impl Task {
         };
 
         let private = metadata.private.unwrap_or_else(|| id.name.starts_with('_'));
+        let quiet = metadata.quiet.unwrap_or(false);
 
         Ok(Task {
             working_dir,
@@ -149,6 +153,7 @@ impl Task {
             depends: metadata.depends,
             args: metadata.args,
             private,
+            quiet,
         })
     }
 
@@ -216,7 +221,9 @@ impl Task {
                     }
                 })?;
 
-                println!("$ {cmd}");
+                if !self.quiet {
+                    println!("$ {cmd}");
+                }
 
                 let code =
                     shell::run_cmd(&cmd, &working_dir)

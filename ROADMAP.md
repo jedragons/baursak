@@ -15,6 +15,7 @@
 - [x] Private tasks
 - [x] Show task descriptions in `--list`
 - [x] `--dump` flag that prints the current baursak file
+- [x] Quiet tasks
 
 ## Next
 
@@ -22,7 +23,6 @@
 - [ ] Validate task arguments (unknown and missing required args)
 - [ ] Load variables from `.env` files
 - [ ] Make `sh` more convenient to use
-- [ ] Quiet tasks
 - [ ] Workspace support (design TBD)
 - [ ] Write documentation for common use cases
 

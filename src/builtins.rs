@@ -49,12 +49,15 @@ async fn sh(lua: Lua, cmd: Value) -> Result<()> {
     let cmd: LuaCommand = lua.from_value(cmd)?;
     let taskfile = Taskfile::get(&lua);
     let cwd = taskfile.working_dir(&lua);
+    let quiet = taskfile.current_task(&lua).is_some_and(|t| t.quiet);
     let string_cmd;
 
     let code = match cmd {
         LuaCommand::String(cmd) => {
             string_cmd = cmd;
-            println!("$ {string_cmd}");
+            if !quiet {
+                println!("$ {string_cmd}");
+            }
             shell::run_cmd(&string_cmd, &cwd).await?
         }
         LuaCommand::Table(table) => {
@@ -65,7 +68,9 @@ async fn sh(lua: Lua, cmd: Value) -> Result<()> {
                 .split_at_checked(1)
                 .ok_or_else(|| mlua::Error::external("Could not execute empty command"))?;
 
-            println!("$ {string_cmd}");
+            if !quiet {
+                println!("$ {string_cmd}");
+            }
             shell::run_program(&program[0], args, &cwd).await?
         }
     };
