@@ -431,3 +431,93 @@ alias("b", "a")
 
 #[path = "cli/cache.rs"]
 mod cache;
+
+#[test]
+fn nested_run_reports_one_traceback_with_all_callers() {
+    let dir = TempDir::new("traceback");
+    dir.write(
+        "baursak.lua",
+        r#"task("outer", function() run("middle") end)
+task("middle", function() run("inner") end)
+task("inner", function() run("leaf") end)
+task("leaf", function() sh("exit 7") end)
+task("build", { depends = { "outer" } })
+"#,
+    );
+
+    for task in ["outer", "build", "leaf"] {
+        let out = bk_in(dir.path(), &[task]);
+        let err = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{err}");
+        assert!(
+            err.contains(
+                "running task `leaf`: command \"exit 7\" exited with non-zero exit code 7"
+            ),
+            "{err}"
+        );
+        assert_eq!(err.matches("stack traceback:").count(), 1, "{err}");
+        assert_eq!(err.matches("__mlua_async_poll").count(), 1, "{err}");
+        if task != "leaf" {
+            assert!(
+                err.contains("running task `outer`: running task `middle`: running task `inner`"),
+                "{err}"
+            );
+            let mut frames = err.lines();
+            for line in [4, 3, 2, 1] {
+                let location = format!("baursak.lua:{line}: in ");
+                assert!(frames.any(|frame| frame.contains(&location)), "{err}");
+            }
+        }
+    }
+}
+
+#[test]
+fn nested_lua_errors_preserve_recursion_and_callback_context() {
+    let dir = TempDir::new("traceback-lua");
+    dir.write(
+        "baursak.lua",
+        r#"local function recurse(n)
+    if n == 0 then error("boom") end
+    recurse(n - 1)
+end
+task("recursive", function() recurse(3) end)
+task("callback", function() is_plat("bogus") end)
+local function call(target)
+    local ok, err = pcall(run, target)
+    if not ok then error(err) end
+end
+task("check_recursive", function() call("recursive") end)
+task("check_callback", function() call("callback") end)
+"#,
+    );
+
+    for (task, message) in [
+        ("recursive", "baursak.lua:2: boom"),
+        ("callback", "Unknown platform bogus"),
+    ] {
+        let out = bk_in(dir.path(), &[&format!("check_{task}")]);
+        let err = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{err}");
+        assert!(err.contains(message), "{err}");
+        assert_eq!(err.matches("stack traceback:").count(), 1, "{err}");
+        assert!(err.contains("baursak.lua:8: in "), "{err}");
+        if task == "recursive" {
+            assert_eq!(err.matches("baursak.lua:3: in ").count(), 3, "{err}");
+        }
+    }
+}
+
+#[test]
+fn run_during_script_loading_keeps_the_main_chunk_frame() {
+    let dir = TempDir::new("traceback-load");
+    dir.write(
+        "baursak.lua",
+        "task('bad', function() error('load failed') end)\nrun('bad')\n",
+    );
+    let out = bk_in(dir.path(), &[]);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("baursak.lua:1: load failed"), "{err}");
+    assert!(err.contains("baursak.lua:2: in main chunk"), "{err}");
+    assert_eq!(err.matches("stack traceback:").count(), 1, "{err}");
+}
