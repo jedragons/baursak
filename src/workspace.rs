@@ -23,16 +23,19 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub async fn load_from_file(file: impl AsRef<Path>) -> Result<Self, WorkspaceError> {
+    pub async fn load_from_file(
+        file: impl AsRef<Path>,
+        rerun: bool,
+    ) -> Result<Self, WorkspaceError> {
         let initial = resolve_specified_file(file.as_ref()).await?;
         let locations = discover_taskfiles(initial.directory.clone(), Some(initial)).await?;
-        Self::load_from_locations(locations).await
+        Self::load_from_locations(locations, rerun).await
     }
 
-    pub async fn load() -> Result<Self, WorkspaceError> {
+    pub async fn load(rerun: bool) -> Result<Self, WorkspaceError> {
         let current_dir = env::current_dir().map_err(WorkspaceError::GetCurrentDir)?;
         let locations = discover_taskfiles(current_dir, None).await?;
-        Self::load_from_locations(locations).await
+        Self::load_from_locations(locations, rerun).await
     }
 
     pub async fn read_current_file(file: Option<&Path>) -> Result<String, WorkspaceError> {
@@ -54,7 +57,10 @@ impl Workspace {
             .map_err(|e| WorkspaceError::ReadingScript(e, path))
     }
 
-    async fn load_from_locations(locations: Vec<TaskfileLocation>) -> Result<Self, WorkspaceError> {
+    async fn load_from_locations(
+        locations: Vec<TaskfileLocation>,
+        rerun: bool,
+    ) -> Result<Self, WorkspaceError> {
         let mut tasktree = Vec::with_capacity(locations.len());
         for (i, location) in locations.iter().enumerate() {
             let package_path = build_package_path(location, &locations[i..]).await;
@@ -62,6 +68,7 @@ impl Workspace {
                 location.file.clone(),
                 location.directory.clone(),
                 &package_path,
+                rerun,
             )
             .await?;
             tasktree.push(taskfile);

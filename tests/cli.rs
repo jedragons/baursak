@@ -428,3 +428,6 @@ alias("b", "a")
         );
     }
 }
+
+#[path = "cli/cache.rs"]
+mod cache;

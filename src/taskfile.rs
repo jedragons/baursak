@@ -29,6 +29,9 @@ impl Deref for Taskfile {
 #[derive(Debug)]
 pub struct TaskfileInner {
     pub lua: Lua,
+    pub path: PathBuf,
+    pub digest: blake3::Hash,
+    pub rerun: bool,
     pub directory: PathBuf,
     pub tasks: TaskMap,
     running: Mutex<Vec<(Thread, Arc<Task>)>>,
@@ -40,6 +43,7 @@ impl Taskfile {
         path: PathBuf,
         directory: PathBuf,
         package_path: &str,
+        rerun: bool,
     ) -> Result<Self, WorkspaceError> {
         let contents = fs::read_to_string(&path)
             .await
@@ -54,6 +58,9 @@ impl Taskfile {
 
         let taskfile = Self(Arc::new(TaskfileInner {
             lua: Lua::new(),
+            path,
+            digest: blake3::hash(contents.as_bytes()),
+            rerun,
             directory,
             tasks: TaskMap::default(),
             running: Mutex::default(),

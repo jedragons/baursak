@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
+- Opt-in shell task caching with file and environment inputs, output verification, and `-r`/`--rerun` for forced runs across dependencies.
 - Loading Lua task definition files
 - Basic shell tasks
 - Basic function tasks
