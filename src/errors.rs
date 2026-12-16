@@ -36,6 +36,8 @@ impl BaursakError {
         let task = match &error {
             RunError::Lua { task, .. } => Some(task),
             RunError::DependencyNotFound { task, .. } => Some(task),
+            RunError::AliasNotFound { task, .. } => Some(task),
+            RunError::AliasCycle { task, .. } => Some(task),
             RunError::Shell { task, .. } => Some(task),
             RunError::ExitCode { task, .. } => Some(task),
             RunError::SubstitutionError { task, .. } => Some(task),
@@ -173,6 +175,12 @@ pub enum RunError {
 
     #[error("task `{search}` does not exist in current context")]
     DependencyNotFound { task: Arc<str>, search: Arc<str> },
+
+    #[error("alias target `{target}` does not exist in current context")]
+    AliasNotFound { task: Arc<str>, target: Arc<str> },
+
+    #[error("alias cycle detected: {cycle}")]
+    AliasCycle { task: Arc<str>, cycle: Arc<str> },
 
     #[error("task `{task}` does not exist in current context")]
     TaskNotFound { task: Arc<str> },

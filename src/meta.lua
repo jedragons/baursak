@@ -1,8 +1,9 @@
 ---@meta
 
 ---@class Task
----@field run string|function
+---@field run string|function|nil
 ---@field description string|nil
+---@field aliases string|string[]|nil
 ---@field depends string[]|nil
 ---@field args string[]|nil
 ---@field working_dir string|nil
@@ -14,6 +15,11 @@ local Task = {}
 ---@param name string
 ---@param definition string|Task|function
 function task(name, definition) end
+
+---Define an alias for another task
+---@param name string
+---@param target string
+function alias(name, target) end
 
 ---@overload fun(command: string[])
 ---@param command string

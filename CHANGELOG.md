@@ -36,3 +36,4 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - Task descriptions in `--list`, defined via the `description` task field or `---` Lua doc comments directly above `task(...)` (first non-empty line, aligned with `#`)
 - `--dump` flag to print the current baursak file
 - Quiet tasks (`quiet = true`) suppressing `$ ...` command echoing in shell tasks and `sh()` calls
+- Task aliases via `alias("name", "target")` (supporting forward references, e.g. defining a default first task aliasing a later task, and `---` doc comments) and `aliases` on tasks (string or table of strings)

@@ -14,8 +14,9 @@
 - [x] Allow `require`-ing Lua modules from baursak directories
 - [x] Private tasks
 - [x] Show task descriptions in `--list`
-- [x] `--dump` flag that prints the current baursak file
 - [x] Quiet tasks
+- [x] Task aliases
+- [x] `--dump` flag that prints the current baursak file
 
 ## Next
 
@@ -43,7 +44,6 @@
 - [ ] `--dry-run` flag that shows what would run without executing it
 - [ ] Support shebangs in tasks
 - [ ] Interactive fuzzy task picker
-- [ ] Task aliases
 - [ ] Run tasks by glob pattern
 - [ ] Task templates
 - [ ] Task confirmation prompt

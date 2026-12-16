@@ -8,7 +8,7 @@ use std::{
 use clap::Parser;
 use tokio::fs;
 
-use crate::{errors::BaursakError, workspace::Workspace};
+use crate::{errors::BaursakError, task::TaskAction, workspace::Workspace};
 
 mod builtins;
 mod errors;
@@ -89,7 +89,7 @@ async fn run_main() -> Result<(), BaursakError> {
 
     if cli.subcommand.list {
         println!("Available tasks:");
-        let tasks: Vec<_> = workspace
+        let entries: Vec<(String, Option<String>)> = workspace
             .tasktree
             .first()
             .expect("Workspace should be loaded with at least one taskfile")
@@ -97,21 +97,33 @@ async fn run_main() -> Result<(), BaursakError> {
             .clone()
             .into_iter()
             .filter(|t| !t.private)
+            .map(|task| {
+                let label = if task.aliases.is_empty() {
+                    task.id.name.clone()
+                } else {
+                    format!("{} ({})", task.id.name, task.aliases.join(", "))
+                };
+                let description = task.description.clone().or_else(|| match &task.run {
+                    TaskAction::Alias(target) => Some(format!("alias for {target}")),
+                    _ => None,
+                });
+                (label, description)
+            })
             .collect();
 
-        let max_name_len = tasks
+        let max_label_len = entries
             .iter()
-            .map(|t| t.id.name.chars().count())
+            .map(|(label, _)| label.chars().count())
             .max()
             .unwrap_or(0);
 
-        for task in tasks {
-            match &task.description {
+        for (label, description) in entries {
+            match description {
                 Some(description) => {
-                    println!("  {:<max_name_len$}  # {description}", task.id.name);
+                    println!("  {label:<max_label_len$}  # {description}");
                 }
                 None => {
-                    println!("  {}", task.id.name);
+                    println!("  {label}");
                 }
             }
         }

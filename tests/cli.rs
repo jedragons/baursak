@@ -205,3 +205,226 @@ end)
     assert!(!l_to_q_out.contains("$ echo \"callee-quiet\""));
     assert!(l_to_q_out.contains("callee-quiet"));
 }
+
+#[test]
+fn forward_alias_and_inline_aliases_execution_and_args() {
+    let dir = TempDir::new("aliases");
+    dir.write(
+        "baursak.lua",
+        r#"
+alias("default", "build")
+alias("chain_a", "chain_b")
+alias("chain_b", "greet")
+alias("pub_to_priv", "_secret")
+alias("_priv_alias", "greet")
+
+task("build", {
+    quiet = true,
+    args = { "target" },
+    aliases = { "b", "compile" },
+    run = function(args)
+        print("built:" .. (args.target or "none"))
+    end,
+})
+
+task("greet", {
+    quiet = true,
+    args = { "who" },
+    aliases = "g",
+    run = [[echo "hello:${who:world}"]],
+})
+
+task("noop_aliases", {
+    aliases = {},
+    run = function()
+        print("empty-aliases-ok")
+    end,
+})
+
+task("_secret", {
+    quiet = true,
+    run = [[echo "secret-ok"]],
+})
+
+task("via_depends", {
+    depends = { "default", "b", "g" },
+    run = function()
+        print("depends-done")
+    end,
+})
+
+task("via_run", function()
+    run("default", { target = "release" })
+    run("compile", { target = "debug" })
+    run("g", { who = "single" })
+    run("chain_a", { who = "lua" })
+end)
+"#,
+    );
+
+    // Default first task is a forward alias to `build`
+    let no_args = bk_in(dir.path(), &[]);
+    assert!(no_args.status.success(), "stderr: {}", stderr(&no_args));
+    assert_eq!(stdout(&no_args).trim(), "built:none");
+
+    // Positional CLI arg forwarded through standalone alias and inline aliases
+    let explicit_default = bk_in(dir.path(), &["default", "x86"]);
+    assert!(
+        explicit_default.status.success(),
+        "stderr: {}",
+        stderr(&explicit_default)
+    );
+    assert_eq!(stdout(&explicit_default).trim(), "built:x86");
+
+    let inline_b = bk_in(dir.path(), &["b", "arm64"]);
+    assert!(inline_b.status.success(), "stderr: {}", stderr(&inline_b));
+    assert_eq!(stdout(&inline_b).trim(), "built:arm64");
+
+    // Single string aliases = "g"
+    let single_alias = bk_in(dir.path(), &["g", "baursak"]);
+    assert!(
+        single_alias.status.success(),
+        "stderr: {}",
+        stderr(&single_alias)
+    );
+    assert_eq!(stdout(&single_alias).trim(), "hello:baursak");
+
+    // Empty table aliases = {}
+    let empty_aliases = bk_in(dir.path(), &["noop_aliases"]);
+    assert!(
+        empty_aliases.status.success(),
+        "stderr: {}",
+        stderr(&empty_aliases)
+    );
+    assert_eq!(stdout(&empty_aliases).trim(), "empty-aliases-ok");
+
+    // Chained alias
+    let chained = bk_in(dir.path(), &["chain_a", "baursak"]);
+    assert!(chained.status.success(), "stderr: {}", stderr(&chained));
+    assert_eq!(stdout(&chained).trim(), "hello:baursak");
+
+    // Public alias to private task succeeds; private alias rejected from CLI
+    let pub_priv = bk_in(dir.path(), &["pub_to_priv"]);
+    assert!(pub_priv.status.success(), "stderr: {}", stderr(&pub_priv));
+    assert_eq!(stdout(&pub_priv).trim(), "secret-ok");
+
+    let priv_alias = bk_in(dir.path(), &["_priv_alias"]);
+    assert!(!priv_alias.status.success());
+    assert!(
+        stderr(&priv_alias).contains("task `_priv_alias` is private"),
+        "stderr: {}",
+        stderr(&priv_alias)
+    );
+
+    // Dependencies and run()
+    let dep = bk_in(dir.path(), &["via_depends"]);
+    assert!(dep.status.success(), "stderr: {}", stderr(&dep));
+    assert!(stdout(&dep).contains("built:none"));
+    assert!(stdout(&dep).contains("hello:world"));
+    assert!(stdout(&dep).contains("depends-done"));
+
+    let via_run = bk_in(dir.path(), &["via_run"]);
+    assert!(via_run.status.success(), "stderr: {}", stderr(&via_run));
+    let run_out = stdout(&via_run);
+    assert!(run_out.contains("built:release"));
+    assert!(run_out.contains("built:debug"));
+    assert!(run_out.contains("hello:single"));
+    assert!(run_out.contains("hello:lua"));
+}
+
+#[test]
+fn list_displays_standalone_and_inline_aliases_aligned() {
+    let dir = TempDir::new("aliases-list");
+    dir.write(
+        "baursak.lua",
+        r#"
+alias("default", "build")
+--- Custom alias description
+alias("custom_alias", "build")
+alias("_hidden_alias", "build")
+
+--- Build the app
+task("build", {
+    aliases = { "b", "compile" },
+    run = [[echo build]],
+})
+
+task("test", {
+    aliases = "t",
+    run = [[echo test]],
+})
+"#,
+    );
+
+    let out = bk_in(dir.path(), &["--list"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let list_out = stdout(&out);
+    assert!(!list_out.contains("_hidden_alias"));
+
+    let expected = "\
+Available tasks:
+  default             # alias for build
+  custom_alias        # Custom alias description
+  build (b, compile)  # Build the app
+  test (t)
+";
+    assert_eq!(list_out, expected);
+}
+
+#[test]
+fn alias_errors_for_missing_target_cycles_and_invalid_fields() {
+    let dir = TempDir::new("alias-errors");
+
+    // Missing target
+    dir.write("baursak.lua", r#"alias("broken", "missing")"#);
+    let missing = bk_in(dir.path(), &["broken"]);
+    assert!(!missing.status.success());
+    assert!(
+        stderr(&missing).contains("alias target `missing` does not exist"),
+        "stderr: {}",
+        stderr(&missing)
+    );
+
+    // Direct self-cycle
+    dir.write("baursak.lua", r#"alias("self_loop", "self_loop")"#);
+    let self_loop = bk_in(dir.path(), &["self_loop"]);
+    assert!(!self_loop.status.success());
+    assert!(
+        stderr(&self_loop).contains("alias cycle detected: self_loop -> self_loop"),
+        "stderr: {}",
+        stderr(&self_loop)
+    );
+
+    // Mutual cycle
+    dir.write(
+        "baursak.lua",
+        r#"
+alias("a", "b")
+alias("b", "a")
+"#,
+    );
+    let mutual = bk_in(dir.path(), &["a"]);
+    assert!(!mutual.status.success());
+    assert!(
+        stderr(&mutual).contains("alias cycle detected: a -> b -> a"),
+        "stderr: {}",
+        stderr(&mutual)
+    );
+
+    // Invalid alias / aliases values
+    for snippet in [
+        r#"alias("", "x")"#,
+        r#"alias("x", "")"#,
+        r#"task("bad", { aliases = "", run = "echo 1" })"#,
+        r#"task("bad", { aliases = { "" }, run = "echo 1" })"#,
+        r#"task("bad", { aliases = { foo = "bar" }, run = "echo 1" })"#,
+        r#"task("bad", { aliases = 123, run = "echo 1" })"#,
+    ] {
+        dir.write("baursak.lua", snippet);
+        let invalid = bk_in(dir.path(), &["--list"]);
+        assert!(
+            !invalid.status.success(),
+            "expected failure for snippet: {snippet}"
+        );
+    }
+}
