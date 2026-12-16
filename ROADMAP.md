@@ -24,16 +24,16 @@
 - [ ] Validate task arguments (unknown and missing required args)
 - [ ] Load variables from `.env` files
 - [ ] Make `sh` more convenient to use
-- [ ] Workspace support (design TBD)
+- [ ] Task caching: declare inputs and outputs, skip tasks whose inputs haven't changed
 - [ ] Write documentation for common use cases
+- [ ] Builtin filesystem functions
+- [ ] Workspace support (design TBD)
 
 ## Future
 
 - [ ] Run multiple tasks in one invocation
 - [ ] Test on all supported OSes
 - [ ] Shell completions
-- [ ] Task caching: declare inputs and outputs, skip tasks whose inputs haven't changed
-- [ ] Builtin filesystem functions
 - [ ] Prefix output of parallel tasks with the task name
 - [ ] Make shell configurable globally and per task
 - [ ] Watch mode: rerun tasks when their inputs change
