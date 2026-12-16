@@ -3,15 +3,15 @@ local m = require("mod")
 task("default", [[echo "Use --list to view a list of tasks"]])
 
 task("bye", {
-	run = [[echo "Bye, ${name:World}!"]],
-	args = { "name" },
+	run = [[echo "Bye, ${name}!"]],
+	args = { { name = "name", default = "World" } },
 })
 
 task("greet", {
 	run = function(args)
-		m.greet(args.name or "World")
+		m.greet(args.name)
 	end,
-	args = { "name" },
+	args = { { name = "name", default = "World" } },
 })
 
 task("program", function()

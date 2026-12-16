@@ -18,11 +18,11 @@
 - [x] Task aliases
 - [x] `--dump` flag that prints the current baursak file
 - [x] Local caching for shell and Lua function tasks and `--rerun`
+- [x] Optional task arguments and string defaults
+- [x] Validate task argument declarations and invocations
 
 ## Next
 
-- [ ] Default values for arguments
-- [ ] Validate task arguments (unknown and missing required args)
 - [ ] Load variables from `.env` files
 - [ ] Make `sh` more convenient to use
 - [ ] Write documentation for common use cases

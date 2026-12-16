@@ -84,7 +84,7 @@ fn lint_args_and_exact_env_are_hashed_and_corruption_is_a_miss() {
         "baursak.lua",
         r#"
 task("lint", {
-    args = {"target"},
+    args = {"target", {name = "extra", optional = true}},
     cache = {
         env = {"BK_TEST_VALUE"},
     },
@@ -646,5 +646,71 @@ task("top", {cache = {inputs = {"src"}}, run = function() print((require("opaque
     );
     for _ in 0..2 {
         assert_eq!(invoke(&dir, &[], None).trim(), "custom");
+    }
+}
+
+#[test]
+fn shell_defaults_share_cache_entries_across_invocations() {
+    let dir = TempDir::new("shell-defaults");
+    dir.write(
+        "baursak.lua",
+        r#"
+alias("make", "build")
+task("build", {
+    args = {{name = "BK_TEST_VALUE", default = "Debug"}},
+    cache = {inputs = {"src"}},
+    quiet = true,
+    run = "echo mode-${BK_TEST_VALUE}-end",
+})
+task("group", {depends = {"make"}})
+task("caller", function()
+    run("make", {BK_TEST_VALUE = "Debug"})
+    run("build", {"Debug"})
+end)
+"#,
+    );
+    assert_eq!(
+        invoke(&dir, &["group"], Some("env")).trim(),
+        "mode-Debug-end"
+    );
+    assert!(cached(&dir, &["make", "Debug"]));
+    assert_eq!(
+        invoke(&dir, &["caller"], None)
+            .matches("[cached] build")
+            .count(),
+        2
+    );
+    assert_eq!(invoke(&dir, &["build", ""], None).trim(), "mode--end");
+    assert!(!cached(&dir, &["build"]));
+}
+
+#[test]
+fn nested_lua_cache_tracks_declarations_with_unchanged_source() {
+    let dir = TempDir::new("nested-defaults");
+    dir.write(
+        "baursak.lua",
+        r#"
+local mode = os.getenv("BK_TEST_VALUE")
+task("child", {
+    args = {{name = "mode", default = mode}},
+    cache = {inputs = {"src"}},
+    run = function(a) print("child-" .. a.mode) end,
+})
+task("parent", {cache = {inputs = {"src"}}, run = function() run("child") end})
+"#,
+    );
+    for mode in ["Debug", "Release", ""] {
+        assert_eq!(
+            invoke(&dir, &["parent"], Some(mode)).trim(),
+            format!("child-{mode}")
+        );
+        assert_eq!(
+            invoke(&dir, &["parent"], Some(mode)).trim(),
+            "[cached] parent"
+        );
+        assert_eq!(
+            invoke(&dir, &["child", mode], Some(mode)).trim(),
+            "[cached] child"
+        );
     }
 }

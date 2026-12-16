@@ -6,13 +6,18 @@
 ---@field env? string[] Exact environment variable names.
 ---@field hash? "auto"|"content" Defaults to "auto".
 
+---@class TaskArgument
+---@field name string
+---@field optional? boolean If true, omitted values are nil. Cannot be combined with a default.
+---@field default? string Used when omitted, including when the default is an empty string.
+
 ---@class Task
 ---@field cache? TaskCache Shell command or Lua function. Requires inputs or env.
 ---@field run string|function|nil
 ---@field description string|nil
 ---@field aliases string|string[]|nil
 ---@field depends string[]|nil
----@field args string[]|nil
+---@field args? (string|TaskArgument)[] Required arguments come first. Omit for unrestricted calls, or use {} to accept none.
 ---@field working_dir string|nil
 ---@field public private boolean|nil
 ---@field quiet boolean|nil
@@ -37,7 +42,7 @@ function sh(command) end
 ---Example:
 ---
 ---```lua
----task("x", [{
+---task("x", {
 ---  run = [[echo "Hello, ${name}!"]],
 ---  args = { "name" },
 ---})
@@ -48,7 +53,7 @@ function sh(command) end
 ---```
 ---
 ---@param name string
----@param args table|nil
+---@param args? table<string|integer, string> Argument names or one-based positions.
 function run(name, args) end
 
 ---Checks if current platform is in the list of arguments
