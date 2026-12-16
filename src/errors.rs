@@ -92,6 +92,9 @@ pub enum RunError {
         command: String,
     },
 
+    #[error("running task `{task}`: cache error: {error}")]
+    Cache { task: String, error: io::Error },
+
     #[error("there are no tasks defined")]
     NoTasksDefined,
 }

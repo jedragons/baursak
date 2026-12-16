@@ -24,10 +24,18 @@ pub async fn run_cmd(cmd: &str, cwd: &Path) -> Result<i32, io::Error> {
     do_run(shell_command(cmd), cwd).await
 }
 
+fn detected_shell() -> &'static Shell {
+    static SHELL: OnceLock<Shell> = OnceLock::new();
+    SHELL.get_or_init(|| find_shell().expect("BUG: No shell available"))
+}
+
+pub fn shell_path() -> &'static Path {
+    &detected_shell().path
+}
+
 /// Builds a command that runs `cmd` in the detected shell.
 pub fn shell_command(cmd: &str) -> Command {
-    static SHELL: OnceLock<Shell> = OnceLock::new();
-    let shell = SHELL.get_or_init(|| find_shell().expect("BUG: No shell available"));
+    let shell = detected_shell();
 
     let mut command = Command::new(&shell.path);
     match shell.kind {
@@ -118,7 +126,7 @@ fn find_unix_shell() -> Option<Shell> {
         "/data/data/com.termux/files/usr/bin/sh",
     ];
 
-    NAMES
+    let shell = NAMES
         .iter()
         .chain(CONVENTIONAL)
         .find_map(|name| resolve_shell(Path::new(name)))
@@ -131,17 +139,10 @@ fn find_unix_shell() -> Option<Shell> {
                     (!line.is_empty() && !line.starts_with('#'))
                         .then(|| resolve_shell(Path::new(line)))?
                 })
-        })
-        .or_else(|| {
-            #[cfg(target_os = "macos")]
-            {
-                macos_user_shell()
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                None
-            }
-        })
+        });
+    #[cfg(target_os = "macos")]
+    let shell = shell.or_else(macos_user_shell);
+    shell
 }
 
 #[cfg(windows)]

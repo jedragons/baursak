@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::PathBuf,
     sync::{Arc, RwLock},
 };
@@ -7,7 +7,12 @@ use std::{
 use mlua::{Function, Lua, LuaSerdeExt as _, Thread, Value};
 use serde::Deserialize;
 
-use crate::{errors::RunError, shell, taskfile::Taskfile};
+use crate::{
+    cache::{Config, Lookup},
+    errors::RunError,
+    shell,
+    taskfile::Taskfile,
+};
 
 #[derive(Debug, Clone, Default)]
 pub struct TaskMap {
@@ -70,8 +75,8 @@ pub struct TaskMetadata {
     pub depends: Vec<String>,
     pub working_dir: Option<PathBuf>,
     pub private: Option<bool>,
-
     pub quiet: Option<bool>,
+    pub cache: Option<Config>,
 }
 
 fn parse_aliases(value: Value) -> mlua::Result<Vec<String>> {
@@ -112,6 +117,7 @@ pub struct Task {
     pub aliases: Vec<String>,
     pub private: bool,
     pub quiet: bool,
+    pub cache: Option<Config>,
 }
 
 impl Task {
@@ -140,6 +146,7 @@ impl Task {
             aliases: Vec::new(),
             private,
             quiet: false,
+            cache: None,
         })
     }
 
@@ -181,6 +188,18 @@ impl Task {
 
         let metadata = metadata.unwrap_or_default();
 
+        if let Some(config) = &metadata.cache {
+            if !matches!(action, TaskAction::Shell(_)) {
+                return Err(mlua::Error::external(format!(
+                    "task `{name}`: cache requires a shell command, \
+                     Lua functions and tasks without run are unsupported"
+                )));
+            }
+            config
+                .validate()
+                .map_err(|e| mlua::Error::external(format!("task `{name}`: invalid cache: {e}")))?;
+        }
+
         if aliases.iter().any(|a| a.is_empty()) {
             return Err(mlua::Error::external("task alias cannot be empty"));
         }
@@ -207,6 +226,7 @@ impl Task {
             aliases,
             private,
             quiet,
+            cache: metadata.cache,
         })
     }
 
@@ -214,12 +234,12 @@ impl Task {
         self: Arc<Self>,
         lua: Lua,
         tasks: TaskMap,
-        args: impl IntoTaskArgs,
+        args: impl Into<TaskArgs>,
     ) -> Result<(), RunError> {
         let task = resolve_alias(self, &tasks)?;
         let taskfile = Taskfile::get(&lua);
-        let vars: HashMap<String, String> =
-            std::env::vars().chain(args.into_task_args(&task)).collect();
+        let args = args.into();
+        let vars: HashMap<String, String> = std::env::vars().chain(args.bind(&task)).collect();
 
         let depends = task
             .depends
@@ -237,7 +257,7 @@ impl Task {
         futures::future::try_join_all(
             depends
                 .into_iter()
-                .map(|t| t.run(lua.clone(), tasks.clone(), ())),
+                .map(|t| t.run(lua.clone(), tasks.clone(), TaskArgs::default())),
         )
         .await?;
 
@@ -272,26 +292,51 @@ impl Task {
                     }
                 })?;
 
-                if !task.quiet {
-                    println!("$ {cmd}");
-                }
+                let Some(config) = &task.cache else {
+                    return task.run_shell(original_cmd, &cmd).await;
+                };
 
-                let code = shell::run_cmd(&cmd, &task.working_dir)
+                let cache_error = |error| RunError::Cache {
+                    task: task.name.clone(),
+                    error,
+                };
+                let lookup = config
+                    .lookup(&taskfile, &task, &cmd, &args)
                     .await
-                    .map_err(|error| RunError::Shell {
-                        task: task.name.clone(),
-                        error,
-                        command: original_cmd.clone(),
-                    })?;
+                    .map_err(cache_error)?;
 
-                if code != 0 {
-                    return Err(RunError::ExitCode {
-                        task: task.name.clone(),
-                        code,
-                        command: original_cmd.clone(),
-                    });
+                match lookup {
+                    Lookup::Hit => println!("[cached] {}", task.name),
+                    Lookup::Miss(entry) => {
+                        task.run_shell(original_cmd, &cmd).await?;
+                        entry.save().await.map_err(cache_error)?;
+                    }
                 }
             }
+        }
+
+        Ok(())
+    }
+
+    async fn run_shell(&self, original_cmd: &str, cmd: &str) -> Result<(), RunError> {
+        if !self.quiet {
+            println!("$ {cmd}");
+        }
+
+        let code = shell::run_cmd(cmd, &self.working_dir)
+            .await
+            .map_err(|error| RunError::Shell {
+                task: self.name.clone(),
+                error,
+                command: original_cmd.to_owned(),
+            })?;
+
+        if code != 0 {
+            return Err(RunError::ExitCode {
+                task: self.name.clone(),
+                code,
+                command: original_cmd.to_owned(),
+            });
         }
 
         Ok(())
@@ -342,26 +387,36 @@ fn normalize_description(raw: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-pub trait IntoTaskArgs {
-    fn into_task_args(self, task: &Task) -> HashMap<String, String>;
+#[derive(Default, serde::Serialize)]
+pub struct TaskArgs {
+    positional: Vec<String>,
+    named: BTreeMap<String, String>,
 }
 
-impl IntoTaskArgs for HashMap<String, String> {
-    fn into_task_args(self, _task: &Task) -> HashMap<String, String> {
-        // TODO: check against arguments
-        self
+impl TaskArgs {
+    fn bind(&self, task: &Task) -> impl Iterator<Item = (String, String)> {
+        task.args
+            .iter()
+            .cloned()
+            .zip(self.positional.iter().cloned())
+            .chain(self.named.iter().map(|(k, v)| (k.clone(), v.clone())))
     }
 }
 
-impl IntoTaskArgs for Vec<String> {
-    fn into_task_args(self, task: &Task) -> HashMap<String, String> {
-        task.args.iter().cloned().zip(self).collect()
+impl From<HashMap<String, String>> for TaskArgs {
+    fn from(named: HashMap<String, String>) -> Self {
+        Self {
+            named: named.into_iter().collect(),
+            ..Self::default()
+        }
     }
 }
 
-impl IntoTaskArgs for () {
-    fn into_task_args(self, _task: &Task) -> HashMap<String, String> {
-        // TODO: check if args required
-        HashMap::default()
+impl From<Vec<String>> for TaskArgs {
+    fn from(positional: Vec<String>) -> Self {
+        Self {
+            positional,
+            ..Self::default()
+        }
     }
 }

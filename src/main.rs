@@ -8,6 +8,7 @@ use tokio::fs;
 use crate::{errors::BaursakError, task::TaskAction, workspace::Workspace};
 
 mod builtins;
+mod cache;
 mod errors;
 mod shell;
 mod stdlib;
@@ -24,6 +25,10 @@ struct Cli {
 
     #[arg(long, short)]
     file: Option<PathBuf>,
+
+    /// Run cached tasks and their dependencies again
+    #[arg(short, long)]
+    rerun: bool,
 
     #[arg()]
     task: Option<String>,
@@ -76,8 +81,8 @@ async fn run_main() -> Result<(), BaursakError> {
     }
 
     let workspace = match cli.file {
-        Some(file) => Workspace::load_from_file(file).await?,
-        None => Workspace::load().await?,
+        Some(file) => Workspace::load_from_file(file, cli.rerun).await?,
+        None => Workspace::load(cli.rerun).await?,
     };
 
     if cli.subcommand.list {

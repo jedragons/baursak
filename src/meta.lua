@@ -1,6 +1,13 @@
 ---@meta
 
+---@class TaskCache
+---@field inputs? string[] Relative file globs. Prefix exclusions with !.
+---@field outputs? string[] Files to verify before skipping the task.
+---@field env? string[] Exact environment variable names.
+---@field hash? "auto"|"content" Defaults to "auto".
+
 ---@class Task
+---@field cache? TaskCache Shell commands only. Requires inputs or env.
 ---@field run string|function|nil
 ---@field description string|nil
 ---@field aliases string|string[]|nil
