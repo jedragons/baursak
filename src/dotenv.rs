@@ -12,6 +12,19 @@ pub enum Selection {
     Disabled,
 }
 
+impl Selection {
+    pub fn path(&self, file: &Taskfile) -> Option<(PathBuf, bool)> {
+        let path = match self {
+            Self::Disabled => return None,
+            Self::File(path) => Some(path.clone()),
+            Self::Default => file.dotenv.lock().unwrap().clone(),
+        };
+        let optional = path.is_none();
+        let dir = file.path.parent().expect("taskfile has a parent");
+        Some((dir.join(path.unwrap_or_else(|| ".env".into())), optional))
+    }
+}
+
 impl FromLua for Selection {
     fn from_lua(value: Value, _: &Lua) -> mlua::Result<Self> {
         match value {
@@ -54,14 +67,10 @@ impl EnvironmentAdditions {
     }
 
     pub fn load(file: &Taskfile, selection: &Selection) -> io::Result<Self> {
-        let path = match selection {
-            Selection::Disabled => return Ok(Self::default()),
-            Selection::File(path) => Some(path.clone()),
-            Selection::Default => file.dotenv.lock().unwrap().clone(),
+        let Some((path, optional)) = selection.path(file) else {
+            return Ok(Self::default());
         };
-        let optional = path.is_none();
-        let dir = file.path.parent().expect("taskfile has a parent");
-        let path = dir.join(path.unwrap_or_else(|| ".env".into()));
+        crate::watch::file(&path);
 
         let contents = match fs::read_to_string(&path) {
             Ok(contents) => contents,

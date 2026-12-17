@@ -11,7 +11,13 @@
 ---@field optional? boolean If true, omitted values are nil. Cannot be combined with a default.
 ---@field default? string Used when omitted, including when the default is an empty string.
 
+---@class TaskWatch
+---@field patterns? string[] Relative globs that force execution on change.
+---@field force_restart? boolean Stop a busy invocation on change. Defaults to true.
+---@field restart_on_exit? boolean|integer Restart a root shell task on any exit or one exit code. Defaults to false.
+
 ---@class Task
+---@field watch? string[]|TaskWatch Extra triggers and restart options for --watch.
 ---@field dotenv? string|false Replace the taskfile default with one file or disable loading.
 ---@field cache? TaskCache Shell command or Lua function. Requires inputs or env.
 ---@field run string|function|nil

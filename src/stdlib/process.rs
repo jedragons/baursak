@@ -13,11 +13,16 @@ use mlua::{
 };
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
-    process::{Child, ChildStdin, ChildStdout},
+    process::{ChildStdin, ChildStdout},
     sync::Mutex,
 };
 
-use crate::{dotenv::EnvironmentAdditions, shell, taskfile::Taskfile};
+use crate::{
+    dotenv::EnvironmentAdditions,
+    shell,
+    taskfile::Taskfile,
+    watch::process::{self, Child},
+};
 
 const TONUMBER_KEY: &str = "baursak.tonumber";
 const MAX_NUMERAL_LEN: usize = 200;
@@ -60,7 +65,12 @@ async fn execute(lua: Lua, cmd: Option<LuaString>) -> Result<MultiValue> {
     };
     let cwd = Taskfile::get(&lua).working_dir(&lua);
     let mut command = shell::shell_command(&cmd.to_str()?, &EnvironmentAdditions::current(&lua)?);
-    match command.current_dir(cwd).status().await {
+    command.current_dir(cwd);
+    let mut child = match process::spawn(command) {
+        Ok(child) => child,
+        Err(e) => return io_error(&lua, e),
+    };
+    match child.wait().await {
         Ok(status) => exec_result(&lua, status),
         Err(e) => io_error(&lua, e),
     }
@@ -86,7 +96,7 @@ async fn popen(lua: Lua, (prog, mode): (LuaString, Option<LuaString>)) -> Result
         command.stdin(Stdio::piped());
     }
 
-    let mut child = match command.spawn() {
+    let mut child = match process::spawn(command) {
         Ok(child) => child,
         Err(e) => return io_error(&lua, e),
     };

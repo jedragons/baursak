@@ -162,6 +162,26 @@ impl Invocation {
     }
 }
 
+impl Snapshot {
+    // A cache hit skips Lua and its run() calls. Restore their watch paths
+    // from the validated trace without invoking those tasks again.
+    pub fn watch(&self, file: &Taskfile, stack: &mut Vec<String>) {
+        for module in &self.trace.modules {
+            module.watch(&file.lua);
+        }
+        for call in &self.trace.calls {
+            if let Some(task) = file.tasks.get(&call.target)
+                && let Ok(task) = resolve_alias(task, &file.tasks)
+            {
+                crate::watch::task(file, &task, stack);
+                stack.push(task.name.clone());
+                call.snapshot.watch(file, stack);
+                stack.pop();
+            }
+        }
+    }
+}
+
 impl Trace {
     // Declared dependencies have already run. Compare their actual results,
     // ignoring timestamps. Only the remaining (dynamic) calls need inspection.

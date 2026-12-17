@@ -79,7 +79,8 @@ pub async fn run_program(
 }
 
 async fn do_run(mut command: Command, cwd: &Path) -> Result<i32, io::Error> {
-    let result = command.current_dir(cwd).spawn()?.wait().await?;
+    command.current_dir(cwd);
+    let result = crate::watch::process::spawn(command)?.wait().await?;
 
     #[cfg(unix)]
     if let Some(signal) = result.signal() {

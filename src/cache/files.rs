@@ -59,6 +59,14 @@ impl Patterns {
         })
     }
 
+    pub fn matches_path(&self, path: &Path) -> bool {
+        self.include.is_match(path) && !self.exclude.is_match(path)
+    }
+
+    pub fn roots(&self) -> impl Iterator<Item = &Path> {
+        self.roots.iter().map(PathBuf::as_path)
+    }
+
     pub fn scan(&self, cwd: &Path) -> io::Result<Scan> {
         let mut files = Files::default();
         let mut matched = vec![false; self.include.len()];
@@ -125,7 +133,7 @@ fn pattern_parts(pattern: &str) -> io::Result<Vec<&str>> {
     Ok(parts)
 }
 
-fn is_cache(path: &Path) -> bool {
+pub(crate) fn is_cache(path: &Path) -> bool {
     path.ancestors().any(|p| p.ends_with(".baursak/cache"))
 }
 
@@ -151,6 +159,18 @@ impl Files {
             }
         }
         true
+    }
+
+    pub fn stamp(&self, path: &Path) -> Option<&Stamp> {
+        self.entries.get(path).map(|file| &file.stamp)
+    }
+
+    pub fn changed_paths<'a>(&'a self, old: &'a Self) -> impl Iterator<Item = &'a Path> {
+        self.entries
+            .keys()
+            .chain(old.entries.keys())
+            .filter(|path| self.stamp(path) != old.stamp(path))
+            .map(PathBuf::as_path)
     }
 
     pub fn same_sizes(&self, previous: &Self) -> bool {
@@ -196,7 +216,7 @@ struct Record {
 }
 
 #[derive(Serialize, Deserialize, PartialEq)]
-struct Stamp {
+pub(crate) struct Stamp {
     size: u64,
     #[cfg(unix)]
     modified: (i64, i64),
@@ -209,7 +229,7 @@ struct Stamp {
 }
 
 impl Stamp {
-    fn read(path: &Path) -> io::Result<Self> {
+    pub(crate) fn read(path: &Path) -> io::Result<Self> {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
         let metadata = fs::metadata(path)?;

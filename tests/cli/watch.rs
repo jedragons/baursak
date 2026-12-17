@@ -1,0 +1,240 @@
+use super::*;
+use std::{
+    process::Child,
+    thread::sleep,
+    time::{Duration, Instant},
+};
+
+struct Watcher(Child);
+
+impl Watcher {
+    fn start(dir: &TempDir, args: &[&str]) -> Self {
+        Self(
+            Command::new(env!("CARGO_BIN_EXE_bk"))
+                .current_dir(dir.path())
+                .arg("-w")
+                .args(args)
+                .stderr(fs::File::create(dir.path().join("log")).unwrap())
+                .spawn()
+                .unwrap(),
+        )
+    }
+
+    fn wait_for(&mut self, dir: &TempDir, file: &str, text: &str) {
+        let start = Instant::now();
+        loop {
+            let contents = fs::read_to_string(dir.path().join(file))
+                .unwrap_or_default()
+                .replace("\r\n", "\n");
+            if contents.contains(text) {
+                return;
+            }
+            if self.0.try_wait().unwrap().is_some() || start.elapsed() > Duration::from_secs(15) {
+                let log = fs::read_to_string(dir.path().join("log")).unwrap();
+                panic!("waiting for {text:?} in {file}, got {contents:?}\n{log}");
+            }
+            sleep(Duration::from_millis(25));
+        }
+    }
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn explicit_changes_reach_cached_nested_tasks_and_outputs_do_not_loop() {
+    let dir = TempDir::new("watch-cache");
+    dir.write("input", "first");
+    dir.write("tools/a", "v1");
+    dir.write(
+        "baursak.lua",
+        r#"
+task("child", {
+    watch = { "tools/**", "!tools/ignore", "output" },
+    cache = { inputs = { "input" }, outputs = { "output" } },
+    run = function()
+        local log = assert(io.open("runs", "a"))
+        log:write("x")
+        log:close()
+        assert(io.open("output", "w")):close()
+    end,
+})
+task("parent", {
+    cache = { inputs = { "baursak.lua" } },
+    run = function() run("child") end,
+})
+"#,
+    );
+    assert!(bk_in(dir.path(), &["parent"]).status.success());
+    let mut watch = Watcher::start(&dir, &["parent"]);
+    watch.wait_for(&dir, "log", "Watching");
+    dir.write("tools/ignore", "excluded");
+    sleep(Duration::from_millis(450));
+    assert_eq!(fs::read_to_string(dir.path().join("runs")).unwrap(), "x");
+    dir.write("tools/a", "version 2");
+    watch.wait_for(&dir, "runs", "xx");
+    sleep(Duration::from_millis(600));
+    assert_eq!(fs::read_to_string(dir.path().join("runs")).unwrap(), "xx");
+    fs::remove_file(dir.path().join("output")).unwrap();
+    watch.wait_for(&dir, "runs", "xxx");
+    dir.write("input", "second");
+    watch.wait_for(&dir, "runs", "xxxx");
+}
+
+#[test]
+fn reloads_modules_dotenv_and_taskfile_after_syntax_error() {
+    let dir = TempDir::new("watch-reload");
+    dir.write("helper.lua", "return 'A'");
+    dir.write(".env.dev", "BK_WATCH_TEST=1");
+    let script = r#"
+task("dev", {
+    args = { "target" },
+    dotenv = ".env.dev",
+    run = function(args)
+        local file = assert(io.open("runs", "a"))
+        file:write(args.target, require("helper"), os.getenv("BK_WATCH_TEST"))
+        file:close()
+    end,
+})
+"#;
+    dir.write("baursak.lua", script);
+    let mut watch = Watcher::start(&dir, &["dev", "game"]);
+    watch.wait_for(&dir, "runs", "gameA1");
+    dir.write("helper.lua", "return 'BC'");
+    watch.wait_for(&dir, "runs", "gameBC1");
+    dir.write(".env.dev", "BK_WATCH_TEST=20");
+    watch.wait_for(&dir, "runs", "gameBC20");
+    dir.write("baursak.lua", "task(");
+    watch.wait_for(&dir, "log", "syntax error");
+    dir.write("baursak.lua", &script.replace("args.target", "'fixed'"));
+    watch.wait_for(&dir, "runs", "fixedBC20");
+}
+
+#[test]
+fn restart_exit_code_is_opt_in_and_only_applies_in_watch_mode() {
+    let dir = TempDir::new("watch-exit");
+    dir.write(
+        "baursak.lua",
+        r#"
+task("play", {
+    run = "echo game >> runs; exit 42",
+    watch = { restart_on_exit = 42 },
+})
+"#,
+    );
+    let output = bk_in(dir.path(), &["play"]);
+    assert!(!output.status.success());
+    let mut watch = Watcher::start(&dir, &["play"]);
+    watch.wait_for(&dir, "log", "Restart requested");
+    watch.wait_for(&dir, "runs", "game\ngame\ngame");
+}
+
+#[test]
+fn invalid_watch_settings_are_rejected_on_load() {
+    let dir = TempDir::new("watch-invalid");
+    for config in [
+        "true",
+        "{ '../bad' }",
+        "{ 'src/**', force_restart = true }",
+        "{ unknown = true }",
+        "{ patterns = { 'src/**', bad = true } }",
+        "{ restart_on_exit = '42' }",
+        "{ patterns = { '!only-exclusion' } }",
+    ] {
+        dir.write(
+            "baursak.lua",
+            &format!("task('test', {{ run = 'echo test', watch = {config} }})"),
+        );
+        let output = bk_in(dir.path(), &["--list"]);
+        assert!(
+            stderr(&output).contains("invalid watch"),
+            "{config}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn watches_a_new_directory_under_the_task_working_dir() {
+    let dir = TempDir::new("watch-new-directory");
+    dir.write("app/placeholder", "");
+    dir.write(
+        "baursak.lua",
+        r#"
+task("build", {
+    working_dir = "app",
+    watch = { patterns = { "src/**/*.lua" } },
+    run = function()
+        local log = assert(io.open("runs", "a"))
+        log:write("x")
+        log:close()
+    end,
+})
+task("dev", { depends = { "build" } })
+"#,
+    );
+    let mut watch = Watcher::start(&dir, &["dev"]);
+    watch.wait_for(&dir, "log", "Watching");
+    fs::create_dir(dir.path().join("app/src")).unwrap();
+    sleep(Duration::from_millis(450));
+    dir.write("app/src/sprite.lua", "return 42");
+    watch.wait_for(&dir, "app/runs", "xx");
+}
+
+#[cfg(unix)]
+#[test]
+fn busy_tasks_restart_or_queue_one_execution() {
+    for force in [true, false] {
+        let dir = TempDir::new("watch-busy");
+        dir.write(
+            "baursak.lua",
+            &format!(
+                r#"
+task("play", {{
+    watch = {{ patterns = {{ "trigger" }}, force_restart = {force} }},
+    run = "sh play.sh",
+}})
+"#
+            ),
+        );
+        dir.write(
+            "play.sh",
+            r#"
+if test -f started; then
+    printf restarted >> runs
+    exit 0
+fi
+echo ready > started
+for i in $(seq 1 200); do
+    test -f release && break
+    sleep 0.05
+done
+printf finished >> runs
+"#,
+        );
+        let mut watch = Watcher::start(&dir, &["play"]);
+        watch.wait_for(&dir, "started", "ready");
+        dir.write("trigger", "first");
+        dir.write("trigger", "second");
+        if !force {
+            sleep(Duration::from_millis(500));
+            dir.write("release", "");
+        }
+        watch.wait_for(&dir, "runs", "restarted");
+        dir.write("release", "");
+        sleep(Duration::from_millis(350));
+        let expected = if force {
+            "restarted"
+        } else {
+            "finishedrestarted"
+        };
+        assert_eq!(
+            fs::read_to_string(dir.path().join("runs")).unwrap(),
+            expected
+        );
+    }
+}

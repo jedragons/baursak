@@ -47,6 +47,7 @@ impl Taskfile {
         package_path: &str,
         rerun: bool,
     ) -> Result<Self, WorkspaceError> {
+        crate::watch::file(&path);
         let contents = fs::read_to_string(&path)
             .await
             .map_err(|e| WorkspaceError::ReadingScript(e, path.clone()))?;
@@ -96,8 +97,9 @@ impl Taskfile {
     }
 
     pub fn get(lua: &Lua) -> Self {
-        lua.app_data_ref::<Self>()
-            .map(|s| s.clone())
+        lua.app_data_ref::<std::sync::Weak<TaskfileInner>>()
+            .and_then(|weak| weak.upgrade())
+            .map(Self)
             .expect("App data should be in lua state")
     }
 
@@ -127,7 +129,16 @@ impl Taskfile {
 }
 
 fn init_lua(lua: &Lua, taskfile: Taskfile, package_path: &str) -> Result<(), mlua::Error> {
-    lua.set_app_data(taskfile);
+    // A watcher drops and reloads the workspace each pass. A strong reference
+    // here would keep every old Lua VM alive through TaskfileInner::lua.
+    lua.set_app_data(Arc::downgrade(&taskfile.0));
+    if crate::watch::active() {
+        // Let the watcher poll for edits and Ctrl+C during CPU-bound Lua tasks.
+        lua.set_global_hook(
+            mlua::HookTriggers::new().every_nth_instruction(100_000),
+            |_, _| Ok(mlua::VmState::Yield),
+        )?;
+    }
     lua.load_std_libs(StdLib::ALL_SAFE)?;
 
     if !package_path.is_empty() {

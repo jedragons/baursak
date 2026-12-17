@@ -175,7 +175,7 @@ pub(crate) struct Module {
 }
 
 impl Module {
-    fn read(lua: &Lua, name: String) -> Option<Self> {
+    fn resolve(lua: &Lua, name: &str) -> Option<PathBuf> {
         let package: Table = lua.globals().raw_get("package").ok()?;
         // Reproduce only standard Lua file search. Custom loaders, preloads,
         // and metatables may resolve names using arbitrary code.
@@ -185,7 +185,7 @@ impl Module {
         if package.metatable().is_some()
             || searchers.metatable().is_some()
             || preload.metatable().is_some()
-            || !preload.raw_get::<Value>(name.as_str()).ok()?.is_nil()
+            || !preload.raw_get::<Value>(name).ok()?.is_nil()
             || searchers.raw_len() != builtins.searchers.len()
         {
             return None;
@@ -197,10 +197,20 @@ impl Module {
         }
         let path: String = package.raw_get("path").ok()?;
         let stem = name.replace('.', std::path::MAIN_SEPARATOR_STR);
-        let file = path
-            .split(';')
+        path.split(';')
             .map(|p| PathBuf::from(p.replace('?', &stem)))
-            .find(|p| p.is_file())?;
+            .find(|p| p.is_file())
+    }
+
+    pub fn watch(&self, lua: &Lua) {
+        if let Some(path) = Self::resolve(lua, &self.name) {
+            crate::watch::file(&path);
+        }
+    }
+
+    fn read(lua: &Lua, name: String) -> Option<Self> {
+        let file = Self::resolve(lua, &name)?;
+        crate::watch::file(&file);
         let contents = fs::read(&file).ok()?;
         let signature = digest((file, blake3::hash(&contents).as_bytes())).ok()?;
         Some(Self { name, signature })
@@ -217,9 +227,10 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     globals.raw_set(
         "require",
         lua.create_function(move |lua, args: mlua::MultiValue| {
-            if super::ACTIVE
-                .try_with(|s| s.trace.borrow().is_none())
-                .unwrap_or(false)
+            if !crate::watch::active()
+                && super::ACTIVE
+                    .try_with(|s| s.trace.borrow().is_none())
+                    .unwrap_or(false)
             {
                 return require.call::<mlua::MultiValue>(args);
             }
