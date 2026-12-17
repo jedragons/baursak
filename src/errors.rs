@@ -45,13 +45,13 @@ pub enum WorkspaceError {
     #[error("could not read task file {1:?}: {0}")]
     ReadingScript(io::Error, PathBuf),
 
-    #[error("{0:#}")]
+    #[error("{}", lua_message(.0))]
     ExecutingScript(mlua::Error),
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
-    #[error("running task `{task}`: {error:#}")]
+    #[error("running task `{task}`: {0}", lua_message(.error))]
     Lua { task: String, error: mlua::Error },
 
     #[error("running task `{task}`: task `{search}` does not exist in current context")]
@@ -100,4 +100,48 @@ pub enum RunError {
 
     #[error("there are no tasks defined")]
     NoTasksDefined,
+}
+
+fn lua_message(mut error: &mlua::Error) -> String {
+    let mut message = String::new();
+    let mut callers = Vec::new();
+
+    while let mlua::Error::CallbackError { traceback, cause } = error {
+        let mlua::Error::ExternalError(source) = cause.as_ref() else {
+            break;
+        };
+
+        let Some(RunError::Lua { task, error: inner }) = source.downcast_ref::<RunError>() else {
+            break;
+        };
+
+        let Some(frames) = traceback.strip_prefix("stack traceback:\n") else {
+            break;
+        };
+
+        message.push_str(&format!("running task `{task}`: "));
+        callers.push(frames);
+        error = inner;
+    }
+
+    message.push_str(&error.to_string());
+    if !callers.is_empty() && !message.contains("\nstack traceback:\n") {
+        message.push_str("\nstack traceback:");
+    }
+
+    for frames in callers.into_iter().rev() {
+        let skip_c_poll = match frames.lines().nth(1) {
+            Some(line) if line.starts_with("\t__mlua_async_poll:") => 2,
+            _ => 0,
+        };
+
+        for frame in frames.lines().skip(skip_c_poll) {
+            if !message.ends_with('\n') {
+                message.push('\n');
+            }
+            message.push_str(frame);
+        }
+    }
+
+    message
 }
