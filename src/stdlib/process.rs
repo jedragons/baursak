@@ -63,7 +63,7 @@ async fn execute(lua: Lua, cmd: Option<LuaString>) -> Result<MultiValue> {
     let Some(cmd) = cmd else {
         return true.into_lua_multi(&lua);
     };
-    let cwd = Taskfile::get(&lua).working_dir(&lua);
+    let cwd = Taskfile::get(&lua).working_dir();
     let mut command = shell::shell_command(&cmd.to_str()?, &EnvironmentAdditions::current(&lua)?);
     command.current_dir(cwd);
     let mut child = match process::spawn(command) {
@@ -77,7 +77,7 @@ async fn execute(lua: Lua, cmd: Option<LuaString>) -> Result<MultiValue> {
 }
 
 async fn popen(lua: Lua, (prog, mode): (LuaString, Option<LuaString>)) -> Result<MultiValue> {
-    let cwd = Taskfile::get(&lua).working_dir(&lua);
+    let cwd = Taskfile::get(&lua).working_dir();
     let readable = match mode.as_ref().map(|m| m.as_bytes()).as_deref() {
         None | Some(b"r") => true,
         Some(b"w") => false,

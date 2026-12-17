@@ -1,11 +1,11 @@
+mod sh;
+
 use std::env;
 
-use mlua::{Lua, LuaSerdeExt, Result, Table, Value, Variadic};
-use serde::Deserialize;
+use mlua::{Lua, Result, Table, Value, Variadic};
 
 use crate::{
-    dotenv::{self, EnvironmentAdditions},
-    shell,
+    dotenv,
     task::{Task, TaskArgs},
     taskfile::Taskfile,
 };
@@ -14,7 +14,7 @@ pub fn add_builtins(lua: &Lua, t: &Table) -> Result<()> {
     t.set("dotenv", lua.create_function(dotenv::set_default)?)?;
     t.set("task", lua.create_function(self::task)?)?;
     t.set("alias", lua.create_function(self::alias)?)?;
-    t.set("sh", lua.create_async_function(self::sh)?)?;
+    t.set("sh", lua.create_async_function(sh::run)?)?;
     t.set("run", lua.create_async_function(self::run)?)?;
     t.set("is_plat", lua.create_function(self::is_plat)?)?;
     t.set("has_cmd", lua.create_function(self::has_cmd)?)?;
@@ -45,53 +45,6 @@ fn alias(lua: &Lua, (name, target): (String, String)) -> Result<()> {
     let doc_comment = doc_comment_for_caller(lua, &taskfile);
     let task = Task::new_alias(name, target, taskfile.directory.clone(), doc_comment)?;
     taskfile.tasks.insert(task);
-    Ok(())
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
-enum LuaCommand {
-    String(String),
-    Table(Vec<String>),
-}
-
-async fn sh(lua: Lua, cmd: Value) -> Result<()> {
-    let cmd: LuaCommand = lua.from_value(cmd)?;
-    let taskfile = Taskfile::get(&lua);
-    let cwd = taskfile.working_dir(&lua);
-    let quiet = taskfile.current_task(&lua).is_some_and(|t| t.quiet);
-    let env = EnvironmentAdditions::current(&lua)?;
-    let string_cmd;
-
-    let code = match cmd {
-        LuaCommand::String(cmd) => {
-            string_cmd = env.display(&cmd).to_owned();
-            if !quiet {
-                println!("$ {string_cmd}");
-            }
-            shell::run_cmd(&cmd, &cwd, &env).await?
-        }
-        LuaCommand::Table(table) => {
-            string_cmd = shlex::try_join(table.iter().map(|arg| env.display(arg)))
-                .map_err(|_| mlua::Error::external("Could not execute command with NUL bytes"))?;
-
-            let Some((program, args)) = table.split_first() else {
-                return Err(mlua::Error::external("Could not execute empty command"));
-            };
-
-            if !quiet {
-                println!("$ {string_cmd}");
-            }
-            shell::run_program(program, args, &cwd, &env).await?
-        }
-    };
-
-    if code != 0 {
-        return Err(mlua::Error::external(format!(
-            "command {string_cmd:?} exited with non-zero exit code {code}"
-        )));
-    }
-
     Ok(())
 }
 

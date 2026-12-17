@@ -47,9 +47,35 @@ function task(name, definition) end
 ---@param target string
 function alias(name, target) end
 
----@overload fun(command: string[])
----@param command string
-function sh(command) end
+---@class ShFile
+---@field file string Relative paths resolve from the command's working directory.
+---@field append? boolean Append instead of truncating. Only for output files.
+
+---@class ShOptions
+---@field cwd? string Relative to the task's working directory.
+---@field env? table<string, string|false> Set a variable or remove it with false.
+---@field inherit_env? boolean Inherit the process and dotenv environment. Defaults to true.
+---@field check? boolean Raise on failure. Defaults to true. Invalid options always raise.
+---@field timeout? number Positive seconds, including fractions. Stops the process tree.
+---@field input? string Bytes to send to stdin. Cannot be combined with stdin.
+---@field capture? boolean Capture both output streams. Cannot be combined with stdout or stderr.
+---@field stdin? "inherit"|"null"|ShFile
+---@field stdout? "inherit"|"null"|"capture"|ShFile
+---@field stderr? "inherit"|"null"|"capture"|"stdout"|ShFile
+
+---@class ShResult
+---@field ok boolean
+---@field code? integer Exit code when available.
+---@field stdout? string Captured bytes, including trailing newlines.
+---@field stderr? string Captured bytes when captured separately.
+---@field error? string Failure message when check is false.
+---@field timed_out boolean
+
+---Run a shell string or execute an argument list directly. Streams default to inherit.
+---@param command string|string[]
+---@param options? ShOptions
+---@return ShResult
+function sh(command, options) end
 
 ---Run another task
 ---

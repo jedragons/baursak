@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-use mlua::{Function, Lua, LuaSerdeExt as _, Thread, Value};
+use mlua::{Function, Lua, LuaSerdeExt as _, Value};
 use serde::Deserialize;
 
 use crate::{
@@ -19,6 +19,10 @@ use crate::{
     taskfile::Taskfile,
     watch,
 };
+
+tokio::task_local! {
+    pub static CURRENT: Arc<Task>;
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct TaskMap {
@@ -391,7 +395,7 @@ impl Task {
         };
 
         if !tracked {
-            self.action(lua, args, command, env).await?;
+            self.action(args, command, env).await?;
             return Ok(None);
         }
         let cache_error = |error| RunError::Cache {
@@ -443,7 +447,7 @@ impl Task {
 
         ACTIVE.with(|s| *s.trace.borrow_mut() = reusable.then_some(trace));
         let writing = watch::writing(&self.name);
-        self.action(lua, args, command, env).await?;
+        self.action(args, command, env).await?;
         drop(writing);
         let Some(trace) = ACTIVE.with(|s| s.trace.take()) else {
             return Ok(None);
@@ -479,7 +483,6 @@ impl Task {
 
     async fn action(
         self: &Arc<Self>,
-        lua: Lua,
         args: ResolvedArgs,
         command: Option<String>,
         env: EnvironmentAdditions,
@@ -488,20 +491,17 @@ impl Task {
             TaskAction::None => Ok(()),
             TaskAction::Alias(_) => unreachable!("aliases are resolved before execution"),
             TaskAction::Function(function) => {
-                let map_err = |error: mlua::Error| RunError::Lua {
-                    task: self.name.clone(),
-                    error,
-                };
-                let taskfile = Taskfile::get(&lua);
-                let thread = lua.create_thread(function.clone()).map_err(map_err)?;
-                taskfile.register(thread.clone(), self.clone());
-                let _guard = RunningTaskGuard {
-                    taskfile,
-                    thread: thread.clone(),
-                };
+                // call_async owns the Lua coroutine and cancels pending callbacks
+                // (including sh) when watch mode drops the invocation.
                 let vars = args.merge(env.variables());
-                let action = thread.into_async::<()>((vars,)).map_err(map_err)?;
-                dotenv::CURRENT.scope(env, action).await.map_err(map_err)
+                let action = function.call_async::<()>(vars);
+                CURRENT
+                    .scope(self.clone(), dotenv::CURRENT.scope(env, action))
+                    .await
+                    .map_err(|error| RunError::Lua {
+                        task: self.name.clone(),
+                        error,
+                    })
             }
             TaskAction::Shell(original_cmd) => {
                 self.run_shell(env.display(original_cmd), &command.unwrap(), &env)
@@ -560,17 +560,6 @@ impl<'a> subst::VariableMap<'a> for Variables<'_> {
         }
         self.names.borrow_mut().push(key.to_owned());
         self.env.get(key)?.into_string().ok()
-    }
-}
-
-struct RunningTaskGuard {
-    taskfile: Taskfile,
-    thread: Thread,
-}
-
-impl Drop for RunningTaskGuard {
-    fn drop(&mut self) {
-        self.taskfile.unregister(&self.thread);
     }
 }
 

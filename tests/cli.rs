@@ -529,3 +529,6 @@ fn run_during_script_loading_keeps_the_main_chunk_frame() {
 
 #[path = "cli/watch.rs"]
 mod watch;
+
+#[path = "cli/sh.rs"]
+mod sh;

@@ -187,6 +187,47 @@ task("dev", { depends = { "build" } })
 
 #[cfg(unix)]
 #[test]
+fn cancelling_a_lua_task_stops_its_captured_command() {
+    let dir = TempDir::new("watch-sh");
+    dir.write(
+        "baursak.lua",
+        r#"
+task("child", function()
+    sh("sh play.sh", { stdout = "capture", stderr = "stdout", timeout = 15 })
+end)
+task("play", { watch = { "trigger" }, run = function() run("child") end })
+"#,
+    );
+    dir.write(
+        "play.sh",
+        r#"
+if test -f started; then
+    echo restarted > runs
+    exit 0
+fi
+echo ready > started
+for i in $(seq 1 200); do
+    test -f release && break
+    sleep 0.05
+done
+echo stale >> runs
+"#,
+    );
+
+    let mut watch = Watcher::start(&dir, &["play"]);
+    watch.wait_for(&dir, "started", "ready");
+    dir.write("trigger", "restart");
+    watch.wait_for(&dir, "runs", "restarted");
+    dir.write("release", "");
+    sleep(Duration::from_millis(350));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("runs")).unwrap(),
+        "restarted\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn busy_tasks_restart_or_queue_one_execution() {
     for force in [true, false] {
         let dir = TempDir::new("watch-busy");
