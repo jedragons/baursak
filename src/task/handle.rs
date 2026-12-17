@@ -153,6 +153,8 @@ impl UserData for Handle {
 }
 
 pub async fn receive(lua: Lua, (): ()) -> Result<Option<mlua::LuaString>> {
+    // Runtime messages and exit ordering are not part of a cache key.
+    Scope::record(None);
     poll_fn(|cx| {
         FAMILY.with(|family| {
             let mut family = family.borrow_mut();

@@ -1,21 +1,22 @@
 use super::*;
 
 #[test]
-fn concurrent_lua_children_keep_arguments_context_and_trace_order() {
+fn concurrent_lua_children_keep_arguments_context_and_messages() {
     let dir = TempDir::new("async-run");
-    dir.write("input", "v1");
+
     dir.write("first/.env", "BK_ASYNC=one");
     dir.write("second/.env", "BK_ASYNC=two");
     dir.write(
         "baursak.lua",
         r#"
 task("first", {
+    cache={inputs={".env"}, outputs={"out"}},
     args={"async"}, working_dir="first", dotenv="first/.env",
     run=function(args)
         assert(args.async == "named")
-        assert(receive() == "done")
+        local msg = receive()
         assert(os.getenv("BK_ASYNC") == "one")
-        fs.write("out", "one")
+        fs.write("out", msg)
     end,
 })
 task("second", {
@@ -26,22 +27,57 @@ task("second", {
     end,
 })
 task("parent", {
-    cache={inputs={"input"}},
-    run=function()
+    args={"message"},
+    run=function(args)
         local a = run("first", {async="named"}, {async=true})
         local b = run("second", nil, {async=true})
         b:wait()
         assert(a:is_running())
-        a:send("done")
+        a:send(args.message)
+    end,
+})
+"#,
+    );
+    let out = bk_in(dir.path(), &["parent", "one"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    for (path, expected) in [("first/out", "one"), ("second/out", "two")] {
+        assert_eq!(fs::read_to_string(dir.path().join(path)).unwrap(), expected);
+    }
+    let out = bk_in(dir.path(), &["parent", "updated"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("first/out")).unwrap(),
+        "updated"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn cache_records_children_in_invocation_order() {
+    let dir = TempDir::new("async-trace");
+    dir.write(
+        "baursak.lua",
+        r#"
+task("slow", function() sh("sleep 0.2") end)
+task("fast", function() end)
+task("parent", {
+    cache={inputs={"baursak.lua"}},
+    run=function()
+        run("slow", {}, {async=true})
+        run("fast")
     end,
 })
 "#,
     );
     let out = bk_in(dir.path(), &["parent"]);
     assert!(out.status.success(), "{}", stderr(&out));
-    for (path, expected) in [("first/out", "one"), ("second/out", "two")] {
-        assert_eq!(fs::read_to_string(dir.path().join(path)).unwrap(), expected);
-    }
+    let entry = fs::read_dir(dir.path().join(".baursak/cache/v2"))
+        .unwrap()
+        .flatten()
+        .find(|f| f.path().extension().is_some_and(|ext| ext == "json"))
+        .unwrap();
+    let data = fs::read_to_string(entry.path()).unwrap();
+    assert!(data.find("slow").unwrap() < data.find("fast").unwrap());
     let out = bk_in(dir.path(), &["parent"]);
     assert!(
         stdout(&out).contains("[cached] parent"),
