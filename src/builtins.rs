@@ -1,3 +1,4 @@
+pub(crate) mod fs;
 mod sh;
 
 use std::env;
@@ -11,6 +12,7 @@ use crate::{
 };
 
 pub fn add_builtins(lua: &Lua, t: &Table) -> Result<()> {
+    t.set("fs", fs::library(lua)?)?;
     t.set("dotenv", lua.create_function(dotenv::set_default)?)?;
     t.set("task", lua.create_function(self::task)?)?;
     t.set("alias", lua.create_function(self::alias)?)?;

@@ -120,6 +120,10 @@ impl Graph<'_> {
         self.seen.insert(id, self.seen.len());
 
         match value {
+            Value::UserData(data) => {
+                let path = data.borrow::<crate::builtins::fs::LuaPath>().ok()?;
+                self.field(b'p', path.0.as_os_str().as_encoded_bytes());
+            }
             Value::Table(table) if table.metatable().is_none() => {
                 let entries = entries(&table).ok()?;
                 self.field(b't', &entries.len().to_le_bytes());

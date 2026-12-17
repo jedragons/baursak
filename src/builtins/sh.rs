@@ -1,19 +1,22 @@
 mod options;
 mod streams;
 
-use std::{io, path::Path, process::ExitStatus};
+use std::{ffi::OsString, io, path::Path, process::ExitStatus};
 
-use mlua::{Error, Lua, Result, Table, Value};
+use mlua::{Error, FromLua, Lua, Result, Table, Value};
 use tokio::process::Command;
 
-use crate::{dotenv::EnvironmentAdditions, shell, task, taskfile::Taskfile, watch::process};
+use crate::{
+    builtins::fs::LuaPath, dotenv::EnvironmentAdditions, shell, task, taskfile::Taskfile,
+    watch::process,
+};
 use options::Options;
 
 pub(super) async fn run(lua: Lua, (cmd, opts): (Value, Option<Table>)) -> Result<Table> {
     let opts = Options::parse(&lua, opts)?;
     let cwd = Taskfile::get(&lua).working_dir().join(&opts.cwd);
     let env = EnvironmentAdditions::current(&lua)?;
-    let (mut command, display) = prepare(cmd, &env)?;
+    let (mut command, display) = prepare(&lua, cmd, &env)?;
 
     command.current_dir(&cwd);
     if !opts.inherit_env {
@@ -43,7 +46,7 @@ pub(super) async fn run(lua: Lua, (cmd, opts): (Value, Option<Table>)) -> Result
     result.into_table(&lua)
 }
 
-fn prepare(cmd: Value, env: &EnvironmentAdditions) -> Result<(Command, String)> {
+fn prepare(lua: &Lua, cmd: Value, env: &EnvironmentAdditions) -> Result<(Command, String)> {
     match cmd {
         Value::String(s) => {
             let cmd = s.to_str()?;
@@ -58,13 +61,15 @@ fn prepare(cmd: Value, env: &EnvironmentAdditions) -> Result<(Command, String)> 
         Value::Table(table) => {
             let mut args = Vec::new();
             for entry in table.sequence_values::<Value>() {
-                let Value::String(arg) = entry? else {
-                    return Err(Error::runtime("sh: expected string arguments"));
+                let arg = match entry? {
+                    Value::String(s) if s.as_bytes().contains(&0) => {
+                        return Err(Error::runtime("sh: argument contains NUL"));
+                    }
+                    Value::String(s) => OsString::from_lua(Value::String(s), lua)?,
+                    Value::UserData(data) => data.borrow::<LuaPath>()?.0.clone().into_os_string(),
+                    _ => return Err(Error::runtime("sh: expected string or Path arguments")),
                 };
-                if arg.as_bytes().contains(&0) {
-                    return Err(Error::runtime("sh: argument contains NUL"));
-                }
-                args.push(arg.to_str()?.to_owned());
+                args.push(arg);
             }
             if args.len() != table.pairs::<Value, Value>().count() {
                 return Err(Error::runtime(
@@ -74,8 +79,11 @@ fn prepare(cmd: Value, env: &EnvironmentAdditions) -> Result<(Command, String)> 
             let Some((program, rest)) = args.split_first().filter(|(p, _)| !p.is_empty()) else {
                 return Err(Error::runtime("sh: expected a program name"));
             };
-            let display = shlex::try_join(args.iter().map(|arg| env.display(arg)))
-                .map_err(|_| Error::runtime("sh: argument contains NUL"))?;
+            let display = shlex::try_join(
+                args.iter()
+                    .map(|arg| env.display(arg.to_str().unwrap_or("[non-UTF8]"))),
+            )
+            .map_err(|_| Error::runtime("sh: argument contains NUL"))?;
             let mut command = Command::new(program);
             command.args(rest).envs(env.additions());
             Ok((command, display))

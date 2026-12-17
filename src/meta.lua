@@ -48,11 +48,11 @@ function task(name, definition) end
 function alias(name, target) end
 
 ---@class ShFile
----@field file string Relative paths resolve from the command's working directory.
+---@field file PathLike Relative paths resolve from the command's working directory.
 ---@field append? boolean Append instead of truncating. Only for output files.
 
 ---@class ShOptions
----@field cwd? string Relative to the task's working directory.
+---@field cwd? PathLike Relative to the task's working directory.
 ---@field env? table<string, string|false> Set a variable or remove it with false.
 ---@field inherit_env? boolean Inherit the process and dotenv environment. Defaults to true.
 ---@field check? boolean Raise on failure. Defaults to true. Invalid options always raise.
@@ -72,7 +72,7 @@ function alias(name, target) end
 ---@field timed_out boolean
 
 ---Run a shell string or execute an argument list directly. Streams default to inherit.
----@param command string|string[]
+---@param command string|PathLike[]
 ---@param options? ShOptions
 ---@return ShResult
 function sh(command, options) end
@@ -120,3 +120,159 @@ function has_cmd(...) end
 ---Check if the program is available in PATH and raises an error if it does not
 ---@param ... string
 function assert_cmd(...) end
+
+---@alias PathLike string|Path
+---@alias PathIterator fun(): Path?
+
+---@class FileStat
+---@field size integer Bytes
+---@field modified number Seconds since the Unix epoch
+---@field is_file boolean
+---@field is_dir boolean
+---@field is_symlink boolean
+
+---@class MkdirOptions
+---@field parents? boolean Create missing parents.
+---@field exist_ok? boolean Accept an existing directory.
+
+---@class CopyOptions
+---@field recursive? boolean Required for directories. Links and special files raise errors.
+
+---@class RemoveOptions
+---@field recursive? boolean Allow removal of nonempty directories except the working directory and its ancestors.
+---@field missing_ok? boolean Ignore missing paths.
+
+---An immutable path. Join components with / and use tostring() for the native spelling.
+---Relative paths use the active task's working directory when accessed.
+---@class Path
+---@operator div(PathLike): Path
+---@field name string
+---@field stem string
+---@field extension string Includes the leading dot, or empty if absent.
+---@field parent Path
+---@field parts string[]
+local Path = {}
+
+---@param name string
+---@return Path
+function Path:with_name(name) end
+
+---An empty string removes the extension.
+---@param extension string
+---@return Path
+function Path:with_extension(extension) end
+
+---Remove the given prefix without accessing the filesystem.
+---@param base PathLike
+---@return Path
+function Path:relative_to(base) end
+
+---@return boolean
+function Path:is_absolute() end
+
+---@return Path
+function Path:absolute() end
+
+---Resolve an existing path, following symbolic links.
+---@return Path
+function Path:resolve() end
+
+---Match files relative to this directory. Results include this directory's prefix.
+---@param patterns PathLike|PathLike[] Prefix exclusions with !.
+---@return PathIterator
+function Path:glob(patterns) end
+
+---File operations raise on failure. Paths captured by cached tasks are hashed by
+---value. Declare file contents separately in cache.inputs.
+fs = {}
+
+---@param path PathLike
+---@return Path
+function fs.path(path) end
+
+---@return Path
+function fs.cwd() end
+
+---Iterate over matching files in sorted traversal order without following symlinks.
+---@param patterns PathLike|PathLike[] Relative globs. Prefix exclusions with !.
+---@return PathIterator
+function fs.glob(patterns) end
+
+---@param path PathLike
+---@return boolean
+function fs.exists(path) end
+
+---@param path PathLike
+---@return boolean
+function fs.is_file(path) end
+
+---@param path PathLike
+---@return boolean
+function fs.is_dir(path) end
+
+---@param path PathLike
+---@return boolean
+function fs.is_symlink(path) end
+
+---Inspect the entry itself, including symbolic links.
+---@param path PathLike
+---@return FileStat
+function fs.stat(path) end
+
+---@param path PathLike
+---@return string bytes
+function fs.read(path) end
+
+---@param path PathLike
+---@param data string
+function fs.write(path, data) end
+
+---@param path PathLike
+---@param data string
+function fs.append(path, data) end
+
+---@param path PathLike
+function fs.touch(path) end
+
+---@param path PathLike
+---@param options? MkdirOptions
+function fs.mkdir(path, options) end
+
+---@param source PathLike
+---@param destination PathLike
+---@param options? CopyOptions
+function fs.copy(source, destination, options) end
+
+---@param source PathLike
+---@param destination PathLike
+function fs.rename(source, destination) end
+
+---@param path PathLike
+---@param options? RemoveOptions
+function fs.remove(path, options) end
+
+---Iterate over immediate children in name order.
+---@param path PathLike
+---@return PathIterator
+function fs.list(path) end
+
+---Iterate over descendants in sorted depth-first order without following symlinks.
+---@param path PathLike
+---@return PathIterator
+function fs.walk(path) end
+
+Path.exists = fs.exists
+Path.is_file = fs.is_file
+Path.is_dir = fs.is_dir
+Path.is_symlink = fs.is_symlink
+Path.stat = fs.stat
+Path.read = fs.read
+Path.write = fs.write
+Path.append = fs.append
+Path.touch = fs.touch
+Path.mkdir = fs.mkdir
+Path.copy = fs.copy
+Path.rename = fs.rename
+Path.remove = fs.remove
+Path.list = fs.list
+Path.walk = fs.walk
