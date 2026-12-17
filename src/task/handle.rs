@@ -100,7 +100,7 @@ impl Handle {
         .await
     }
 
-    async fn stop(&self) -> Result<()> {
+    pub async fn stop(&self) -> Result<()> {
         let job = self.job()?;
         let future = {
             let mut job = job.lock().unwrap();

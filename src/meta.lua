@@ -15,6 +15,7 @@
 ---@class TaskWatch
 ---@field patterns? PathLike[] Relative globs that force execution on change.
 ---@field force_restart? boolean Stop a busy invocation on change. Defaults to true.
+---@field on_reload? fun(handle: TaskHandle, changed: table<string, boolean>) Keep the root running during rebuilds. Keys are canonical task names with changed output contents, or executed tasks without outputs. Incompatible with force_restart.
 ---@field restart_on_exit? boolean|integer Restart a root shell task on any exit or one exit code. Defaults to false.
 
 ---@class Task

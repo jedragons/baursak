@@ -363,3 +363,142 @@ task("parent", {
     dir.write("header", "third");
     watch.wait_for(&dir, "runs", "xxx");
 }
+
+#[test]
+fn rejects_reload_with_explicit_force_restart() {
+    let dir = TempDir::new("reload-config");
+    dir.write(
+        "baursak.lua",
+        r#"
+task("serve", {watch={on_reload=function() end, force_restart=false}})
+"#,
+    );
+    let output = bk_in(dir.path(), &[]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("on_reload and force_restart"));
+}
+
+#[test]
+fn reload_keeps_lua_root_alive_and_compares_successful_outputs() {
+    let dir = TempDir::new("reload-lua");
+    dir.write("source", "one");
+    let script = r#"
+task("assets", {
+    aliases={"alias"},
+    cache={inputs={"source"}, outputs={"asset"}},
+    run=function()
+        local value = fs.read("source")
+        if value == "broken" then error("bad build") end
+        fs.write("asset", value:sub(1,3))
+    end,
+})
+task("always", function() end)
+task("dev", {
+    depends={"alias", "always"},
+    watch={on_reload=function(h, changed)
+        assert(changed.always and not changed.alias)
+        if changed.assets then h:send("reload") else h:send("same") end
+    end},
+    run=function()
+        fs.append("runs", "start ")
+        while true do fs.append("runs", receive() .. " ") end
+    end,
+})
+"#;
+    dir.write("baursak.lua", script);
+    let mut watch = Watcher::start(&dir, &["dev"]);
+    watch.wait_for(&dir, "runs", "start ");
+    dir.write("source", "one again");
+    watch.wait_for(&dir, "runs", "start same ");
+    dir.write("source", "broken");
+    watch.wait_for(&dir, "log", "bad build");
+    dir.write("source", "two");
+    watch.wait_for(&dir, "runs", "start same reload ");
+    dir.write("baursak.lua", &script.replace("\"same\"", "\"latest\""));
+    watch.wait_for(&dir, "runs", "start same reload latest ");
+    dir.write("baursak.lua", &script.replace("\"start \"", "\"new \""));
+    watch.wait_for(&dir, "runs", "latest new same ");
+}
+
+#[cfg(unix)]
+#[test]
+fn reload_controls_shell_stdin_and_restarts() {
+    let dir = TempDir::new("reload-shell");
+    dir.write("code", "one");
+    dir.write("asset", "a");
+    dir.write(
+        "baursak.lua",
+        r#"
+task("game", {cache={inputs={"code"}, outputs={"bin"}}, run="cp code bin"})
+task("dev", {
+    depends={"game"},
+    watch={patterns={"asset"}, on_reload=function(h, changed)
+        if changed.game then h:restart() else h:send("reload\n") end
+    end},
+    run="echo start >> runs; cat >> runs",
+})
+"#,
+    );
+    let mut watch = Watcher::start(&dir, &["dev"]);
+    watch.wait_for(&dir, "runs", "start\n");
+    dir.write("asset", "bb");
+    watch.wait_for(&dir, "runs", "start\nreload\n");
+    dir.write("code", "three");
+    watch.wait_for(&dir, "runs", "start\nreload\nstart\n");
+    dir.write("asset", "ccc");
+    watch.wait_for(&dir, "runs", "reload\nstart\nreload\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn reload_lua_forwards_to_child_and_ctrl_c_cleans_up() {
+    let dir = TempDir::new("reload-forward");
+    dir.write("input", "a");
+    dir.write(
+        "baursak.lua",
+        r#"
+task("dev", {
+    watch={patterns={"input"}, on_reload=function(h) h:send("reload\n") end},
+    run=function()
+        local child = sh("echo start >> runs; cat >> runs; touch orphan", {async=true,stdin="pipe"})
+        while child:is_running() do
+            local message = receive()
+            if message then child:send(message) end
+        end
+        child:wait()
+    end,
+})
+"#,
+    );
+    let mut watch = Watcher::start(&dir, &["dev"]);
+    watch.wait_for(&dir, "runs", "start\n");
+    dir.write("input", "bb");
+    watch.wait_for(&dir, "runs", "start\nreload\n");
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &watch.0.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(watch.0.wait().unwrap().success());
+    assert!(!dir.path().join("orphan").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn reload_honors_restart_exit_code() {
+    let dir = TempDir::new("reload-exit");
+    dir.write(
+        "baursak.lua",
+        r#"
+task("dev", {
+    watch={restart_on_exit=42, on_reload=function() end},
+    run="if test -f ran; then touch restarted; else touch ran; exit 42; fi",
+})
+"#,
+    );
+    let mut watch = Watcher::start(&dir, &[]);
+    watch.wait_for(&dir, "log", "Watching for changes");
+    assert!(dir.path().join("restarted").exists());
+}

@@ -31,6 +31,7 @@ struct TaskPaths {
     inputs: Globs,
     outputs: Globs,
     writers: usize,
+    executed: bool,
 }
 
 struct Globs {
@@ -147,21 +148,50 @@ impl Paths {
             inputs: Globs::new(self, cwd, config.map_or(&[], |c| c.inputs.as_slice()))?,
             outputs: Globs::new(self, cwd, config.map_or(&[], |c| c.outputs.as_slice()))?,
             writers: 0,
+            executed: false,
         };
 
         self.tasks.insert(task.name.clone(), paths);
         Ok(())
     }
 
+    // Cache lookup and save already hashed these files, including content
+    // mode. Keep the digests alongside the corresponding watch stamps.
+    pub fn outputs(&mut self, name: &str, files: &Files) {
+        if let Some(task) = self.tasks.get_mut(name)
+            && task.outputs.files.same_stamps(files)
+        {
+            task.outputs.files = files.clone();
+        }
+    }
+
+    pub fn dependency_outputs(
+        &self,
+    ) -> impl Iterator<Item = (String, PathBuf, Option<Files>, bool)> + '_ {
+        self.tasks
+            .iter()
+            .filter(|(_, paths)| !paths.parents.is_empty())
+            .map(|(name, paths)| {
+                let outputs = paths
+                    .outputs
+                    .patterns
+                    .roots()
+                    .next()
+                    .map(|_| paths.outputs.files.clone());
+                (name.clone(), paths.cwd.clone(), outputs, paths.executed)
+            })
+    }
+
     pub fn start_write(&mut self, name: &str) {
         if let Some(task) = self.tasks.get_mut(name) {
             task.writers += 1;
+            task.executed = true;
         }
     }
 
     pub fn finish_write(&mut self, name: &str) -> io::Result<()> {
         if let Some(task) = self.tasks.get_mut(name) {
-            task.writers -= 1;
+            task.writers = task.writers.saturating_sub(1);
 
             // Events for our own outputs can arrive after the process has exited.
             task.outputs.files = task.outputs.patterns.scan(&task.cwd)?.files;

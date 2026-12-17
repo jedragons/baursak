@@ -23,6 +23,7 @@ impl Restart {
 pub struct Config {
     pub patterns: Vec<String>,
     pub force_restart: bool,
+    pub on_reload: Option<mlua::Function>,
     pub restart_on_exit: Restart,
 }
 
@@ -31,6 +32,7 @@ impl Default for Config {
         Self {
             patterns: Vec::new(),
             force_restart: true,
+            on_reload: None,
             restart_on_exit: Restart::Any(false),
         }
     }
@@ -41,6 +43,12 @@ impl FromLua for Config {
         let table = Table::from_lua(value, lua)?;
         let mut config = Self::default();
 
+        if table.contains_key("on_reload")? && table.contains_key("force_restart")? {
+            return Err(Error::runtime(
+                "on_reload and force_restart cannot be combined",
+            ));
+        }
+
         if table.raw_len() > 0 {
             config.patterns = LuaPath::glob_list(table)?;
         } else {
@@ -50,6 +58,7 @@ impl FromLua for Config {
                     "patterns" => {
                         config.patterns = LuaPath::glob_list(Table::from_lua(value, lua)?)?
                     }
+                    "on_reload" => config.on_reload = Some(mlua::Function::from_lua(value, lua)?),
                     "force_restart" => config.force_restart = lua.from_value(value)?,
                     "restart_on_exit" => config.restart_on_exit = lua.from_value(value)?,
                     _ => return Err(Error::runtime(format!("unknown watch field `{key}`"))),

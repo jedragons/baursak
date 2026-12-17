@@ -3,7 +3,7 @@ pub(crate) mod files;
 mod lua;
 mod trace;
 
-pub(crate) use lua::{Module, install};
+pub(crate) use lua::{Module, install, signature};
 use trace::record_module;
 pub(crate) use trace::{ACTIVE, Call, Invocation, Scope, Trace};
 
@@ -337,7 +337,7 @@ pub(crate) struct Snapshot {
     inputs: Files,
     #[serde(default, skip_serializing_if = "Files::is_empty")]
     discovered: Files,
-    outputs: Files,
+    pub(crate) outputs: Files,
 }
 
 impl Snapshot {

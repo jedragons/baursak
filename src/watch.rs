@@ -1,17 +1,18 @@
 mod config;
 mod paths;
 pub mod process;
+mod reload;
 
 pub use config::Config;
 
-use std::{cell::RefCell, collections::HashSet, io, path::Path, time::Duration};
+use std::{cell::RefCell, collections::HashSet, io, path::Path, sync::Arc, time::Duration};
 
 use tokio::{sync::mpsc, time::sleep};
 
 use crate::{
     Cli,
     errors::{BaursakError, RunError},
-    task::Task,
+    task::{LiveRoot, Task, TaskArgs, resolve_alias},
     taskfile::Taskfile,
     workspace::Workspace,
 };
@@ -29,6 +30,7 @@ struct Changes {
 // parallel dependencies share this scope, just like the normal task runner.
 struct Session {
     paths: Paths,
+    events: mpsc::Sender<()>,
     root: Option<String>,
     force_restart: bool,
     forced: HashSet<String>,
@@ -70,6 +72,10 @@ pub fn task(file: &Taskfile, task: &Task, parents: &[String]) {
     });
 }
 
+pub fn outputs(name: &str, files: &crate::cache::files::Files) {
+    let _ = SESSION.try_with(|session| session.borrow_mut().paths.outputs(name, files));
+}
+
 pub fn forced(name: &str) -> bool {
     SESSION
         .try_with(|s| s.borrow().forced.contains(name))
@@ -96,10 +102,19 @@ impl Drop for Writing<'_> {
     }
 }
 
-async fn execute(cli: &Cli) -> Result<(), BaursakError> {
+async fn execute(cli: &Cli, initial: bool) -> Result<Option<Arc<LiveRoot>>, BaursakError> {
     let workspace = Workspace::load(cli.file.as_deref(), cli.options).await?;
-    workspace.run(cli.task.as_deref(), &cli.args).await?;
-    Ok(())
+    let (file, task) = workspace.find_task(cli.task.as_deref())?;
+    let task = resolve_alias(task, &file.tasks)?;
+    if task.watch.on_reload.is_some() {
+        let root = LiveRoot::prepare(file, task, TaskArgs::from_cli(&cli.args)).await?;
+        return Ok(Some(Arc::new(root)));
+    }
+
+    if initial {
+        workspace.run(cli.task.as_deref(), &cli.args).await?;
+    }
+    Ok(None)
 }
 
 async fn next_change(events: &mut mpsc::Receiver<()>) -> io::Result<Changes> {
@@ -121,9 +136,9 @@ async fn next_change(events: &mut mpsc::Receiver<()>) -> io::Result<Changes> {
 }
 
 async fn run_once(cli: &Cli, mut events: mpsc::Receiver<()>) -> io::Result<HashSet<String>> {
-    let execution = execute(cli);
-    let change = next_change(&mut events);
-    tokio::pin!(execution, change);
+    let execution = execute(cli, true);
+    let mut change = Box::pin(next_change(&mut events));
+    tokio::pin!(execution);
 
     // Keep the same change future across task completion: an event can
     // arrive just before exit and still be in its debounce window.
@@ -159,7 +174,15 @@ async fn run_once(cli: &Cli, mut events: mpsc::Receiver<()>) -> io::Result<HashS
             }
             eprintln!("{error}");
         }
-        Ok(()) => {}
+        Ok(Some(root)) => {
+            drop(change);
+            // The first debounce may already have consumed an event.
+            SESSION.with(|s| {
+                let _ = s.borrow().events.try_send(());
+            });
+            return reload::run(cli, root, events).await;
+        }
+        Ok(None) => {}
     }
 
     if queued.pending {
@@ -183,7 +206,8 @@ pub async fn run(cli: &Cli) -> Result<(), BaursakError> {
         let (errors, mut failures) = mpsc::channel(1);
 
         let session = Session {
-            paths: Paths::new(tx).map_err(watch_error)?,
+            paths: Paths::new(tx.clone()).map_err(watch_error)?,
+            events: tx,
             root: None,
             force_restart: true,
             forced,
