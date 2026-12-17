@@ -7,6 +7,7 @@ use std::{
 use tokio::fs;
 
 use crate::{
+    RunOptions,
     errors::{RunError, WorkspaceError},
     task::{Task, TaskArgs},
     taskfile::Taskfile,
@@ -25,7 +26,7 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub async fn load(file: Option<&Path>, rerun: bool) -> Result<Self, WorkspaceError> {
+    pub async fn load(file: Option<&Path>, options: RunOptions) -> Result<Self, WorkspaceError> {
         let locations = discover_taskfiles(file).await?;
         let mut taskfiles = Vec::with_capacity(locations.len());
 
@@ -35,7 +36,7 @@ impl Workspace {
                 location.file.clone(),
                 location.directory.clone(),
                 &package_path,
-                rerun,
+                options,
             )
             .await?;
             taskfiles.push(taskfile);

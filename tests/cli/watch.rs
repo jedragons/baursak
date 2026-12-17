@@ -312,3 +312,24 @@ printf finished >> runs
         );
     }
 }
+
+#[test]
+fn diagnostics_include_watch_restarts() {
+    let dir = TempDir::new("watch-diagnostics");
+    dir.write(
+        "baursak.lua",
+        r#"
+task("dev", {
+    watch = { "trigger" },
+    cache = { inputs = { "baursak.lua" } },
+    run = function() end,
+})
+"#,
+    );
+
+    let mut watch = Watcher::start(&dir, &["--explain", "--timings", "dev"]);
+    watch.wait_for(&dir, "log", "Watching");
+    watch.wait_for(&dir, "log", "[timing] dev:");
+    dir.write("trigger", "go");
+    watch.wait_for(&dir, "log", "[cache] dev: miss (watch restart)");
+}

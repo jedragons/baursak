@@ -8,6 +8,7 @@ use mlua::{Lua, StdLib, Table};
 use tokio::fs;
 
 use crate::{
+    RunOptions,
     builtins::add_builtins,
     errors::WorkspaceError,
     stdlib::wrap_stdlib,
@@ -22,7 +23,7 @@ pub struct Taskfile {
     pub dotenv: Mutex<Option<PathBuf>>,
     pub modules: Mutex<Option<Vec<crate::cache::Module>>>,
     pub digest: blake3::Hash,
-    pub rerun: bool,
+    pub options: RunOptions,
     pub directory: PathBuf,
     pub tasks: TaskMap,
     sources: Mutex<HashMap<String, Option<Vec<String>>>>,
@@ -33,7 +34,7 @@ impl Taskfile {
         path: PathBuf,
         directory: PathBuf,
         package_path: &str,
-        rerun: bool,
+        options: RunOptions,
     ) -> Result<Arc<Self>, WorkspaceError> {
         crate::watch::file(&path);
         let contents = fs::read_to_string(&path)
@@ -55,7 +56,7 @@ impl Taskfile {
             dotenv: Mutex::default(),
             modules: Mutex::new(Some(Vec::new())),
             digest: blake3::hash(contents.as_bytes()),
-            rerun,
+            options,
             directory,
             tasks: TaskMap::default(),
             sources: Mutex::new(sources),

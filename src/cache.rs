@@ -88,6 +88,7 @@ pub enum Lookup {
 pub struct Pending {
     // Keep the lock across execution until the snapshot is saved or the command fails.
     _lock: File,
+    explain_task: Option<String>,
     path: PathBuf,
     cwd: PathBuf,
     inputs: Patterns,
@@ -102,14 +103,14 @@ impl Config {
         taskfile: &Arc<Taskfile>,
         task: &Task,
         snapshot: Snapshot,
-        force: bool,
+        bypass: Option<&'static str>,
     ) -> io::Result<Lookup> {
         let path = entry_path(taskfile, task)?;
         let lock = lock(&path).await?;
-        let rerun = taskfile.rerun || force;
 
         let entry = Pending {
             _lock: lock,
+            explain_task: taskfile.options.explain.then(|| task.name.clone()),
             path,
             cwd: task.working_dir.clone(),
             inputs: Patterns::new(&self.inputs)?,
@@ -119,7 +120,7 @@ impl Config {
         };
 
         let file = taskfile.clone();
-        spawn_blocking(move || entry.check(rerun, Some(&file))).await?
+        spawn_blocking(move || entry.check(bypass, Some(&file))).await?
     }
 }
 
@@ -151,33 +152,47 @@ impl Pending {
         std::mem::take(&mut self.snapshot.trace)
     }
 
-    fn check(mut self, rerun: bool, file: Option<&Taskfile>) -> io::Result<Lookup> {
-        let previous = if rerun {
-            None
-        } else {
-            Snapshot::load(&self.path)
+    pub fn explain(&self, message: impl std::fmt::Display) {
+        if let Some(task) = &self.explain_task {
+            eprintln!("[cache] {task}: {message}");
+        }
+    }
+
+    fn check(
+        mut self,
+        bypass: Option<&'static str>,
+        file: Option<&Taskfile>,
+    ) -> io::Result<Lookup> {
+        let previous = match bypass {
+            Some(reason) => Err(reason),
+            None => Snapshot::load(&self.path),
         };
 
-        let old = previous.as_ref().map(|(_, snapshot)| snapshot);
+        // Even a miss needs all input hashes for the next snapshot.
+        let old_inputs = previous.as_ref().ok().map(|(_, old)| &old.inputs);
         let mut inputs = self.inputs.scan(&self.cwd)?.files;
-        let outputs = self.candidate_outputs(old, &inputs)?;
-
-        let old_inputs = old.map(|snapshot| &snapshot.inputs);
         inputs.hash_all(&self.cwd, self.mode, old_inputs)?;
         self.snapshot.inputs = inputs;
 
-        if let (Some((checksum, mut old)), Some(outputs)) = (previous, outputs)
-            && self.is_hit(&old, outputs)?
-            && file.is_none_or(|file| old.trace.valid(file, &self.snapshot.trace.calls))
-        {
-            self.snapshot.trace = old.trace;
-            // Refresh changed timestamps, including those of nested outputs.
-            if digest(&self.snapshot)? != checksum {
-                self.snapshot.write(&self.path)?;
-            }
-            return Ok(Lookup::Hit(self.snapshot));
+        let (checksum, mut old) = match previous {
+            Ok(entry) => entry,
+            Err(reason) => return self.miss(reason),
+        };
+        if let Some(reason) = self.miss_reason(&mut old, file)? {
+            return self.miss(reason);
         }
 
+        self.snapshot.trace = old.trace;
+        // Refresh changed timestamps, including those of nested outputs.
+        if digest(&self.snapshot)? != checksum {
+            self.snapshot.write(&self.path)?;
+        }
+
+        self.explain("hit");
+        Ok(Lookup::Hit(self.snapshot))
+    }
+
+    fn miss(self, reason: &'static str) -> io::Result<Lookup> {
         // Invalidate before spawning so failed or interrupted runs leave no entry.
         if let Err(error) = fs::remove_file(&self.path)
             && error.kind() != io::ErrorKind::NotFound
@@ -185,40 +200,41 @@ impl Pending {
             return Err(error);
         }
 
+        self.explain(format_args!("miss ({reason})"));
         Ok(Lookup::Miss(Box::new(self)))
     }
 
-    // Check paths and sizes before reading file contents.
-    fn candidate_outputs(
-        &self,
-        previous: Option<&Snapshot>,
-        inputs: &Files,
-    ) -> io::Result<Option<Files>> {
-        let Some(old) = previous else {
-            return Ok(None);
-        };
-        if self.snapshot.fingerprint != old.fingerprint || !inputs.same_sizes(&old.inputs) {
-            return Ok(None);
+    fn miss_reason(
+        &mut self,
+        old: &mut Snapshot,
+        file: Option<&Taskfile>,
+    ) -> io::Result<Option<&'static str>> {
+        if self.snapshot.fingerprint != old.fingerprint {
+            return Ok(Some("task, arguments or environment changed"));
         }
-
-        let outputs = self.outputs.scan(&self.cwd)?;
-        if !outputs.all_matched || !outputs.files.same_sizes(&old.outputs) {
-            return Ok(None);
-        }
-
-        Ok(Some(outputs.files))
-    }
-
-    fn is_hit(&mut self, old: &Snapshot, mut outputs: Files) -> io::Result<bool> {
         if !self.snapshot.inputs.same_contents(&old.inputs) {
-            return Ok(false);
-        }
-        if !outputs.verify_outputs(&self.cwd, self.mode, &old.outputs)? {
-            return Ok(false);
+            return Ok(Some("inputs changed"));
         }
 
-        self.snapshot.outputs = outputs;
-        Ok(true)
+        let mut outputs = self.outputs.scan(&self.cwd)?;
+        if !outputs.all_matched {
+            return Ok(Some("missing output"));
+        }
+        if !outputs.files.same_sizes(&old.outputs)
+            || !outputs
+                .files
+                .verify_outputs(&self.cwd, self.mode, &old.outputs)?
+        {
+            return Ok(Some("outputs changed"));
+        }
+        if let Some(file) = file
+            && !old.trace.valid(file, &self.snapshot.trace.calls)
+        {
+            return Ok(Some("dependency or module changed"));
+        }
+
+        self.snapshot.outputs = outputs.files;
+        Ok(None)
     }
 
     pub async fn save(mut self: Box<Self>, trace: Trace) -> io::Result<Option<Snapshot>> {
@@ -229,6 +245,7 @@ impl Pending {
     fn save_if_stable(mut self) -> io::Result<Option<Snapshot>> {
         let mut outputs = self.outputs.scan(&self.cwd)?;
         if !outputs.all_matched {
+            self.explain("not saved (missing output)");
             return Ok(None);
         }
         outputs.files.hash_all(&self.cwd, self.mode, None)?;
@@ -236,12 +253,14 @@ impl Pending {
         // A command may have changed its own inputs while producing the outputs.
         let mut inputs = self.inputs.scan(&self.cwd)?.files;
         if !inputs.same_stamps(&self.snapshot.inputs) {
+            self.explain("not saved (inputs changed during execution)");
             return Ok(None);
         }
 
         if self.mode == Mode::Content {
             inputs.hash_all(&self.cwd, self.mode, None)?;
             if inputs != self.snapshot.inputs {
+                self.explain("not saved (inputs changed during execution)");
                 return Ok(None);
             }
         }
@@ -269,15 +288,19 @@ impl Snapshot {
         }
     }
 
-    fn load(path: &Path) -> Option<(String, Self)> {
-        let data = fs::read(path).ok()?;
-        let (checksum, snapshot): (String, Self) = serde_json::from_slice(&data).ok()?;
+    fn load(path: &Path) -> Result<(String, Self), &'static str> {
+        let data = fs::read(path).map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => "no previous entry",
+            _ => "unreadable entry",
+        })?;
+        let (checksum, snapshot): (String, Self) =
+            serde_json::from_slice(&data).map_err(|_| "invalid entry")?;
 
-        if checksum != digest(&snapshot).ok()? {
-            return None;
+        if checksum != digest(&snapshot).map_err(|_| "invalid entry")? {
+            return Err("invalid entry");
         }
 
-        Some((checksum, snapshot))
+        Ok((checksum, snapshot))
     }
 
     fn write(&self, path: &Path) -> io::Result<()> {
@@ -336,6 +359,7 @@ mod tests {
 
         let entry = |mode| Pending {
             _lock: File::create(cwd.join("lock")).unwrap(),
+            explain_task: None,
             path: cwd.join("entry.json"),
             cwd: cwd.clone(),
             inputs: Patterns::new(&["source".into()]).unwrap(),
@@ -349,13 +373,13 @@ mod tests {
             },
         };
 
-        let Lookup::Miss(initial) = entry(Mode::Auto).check(true, None).unwrap() else {
+        let Lookup::Miss(initial) = entry(Mode::Auto).check(Some("--rerun"), None).unwrap() else {
             panic!("expected a cold cache");
         };
         initial.save_if_stable().unwrap();
         assert_eq!(HASHED_BYTES.take(), size + 1);
 
-        let check = |mode| entry(mode).check(false, None).unwrap();
+        let check = |mode| entry(mode).check(None, None).unwrap();
         assert!(matches!(check(Mode::Auto), Lookup::Hit(_)));
         assert_eq!(HASHED_BYTES.take(), 0);
 

@@ -28,6 +28,7 @@ tokio::task_local! {
 pub(crate) struct Scope {
     stack: Vec<String>,
     pub locked: Cell<bool>,
+    pub outcome: Cell<&'static str>,
     pub trace: RefCell<Option<Trace>>,
 }
 
@@ -50,6 +51,8 @@ impl Scope {
         Self {
             stack,
             locked: Cell::new(locked),
+            // A successful call that skipped both lookup and action reused a sibling's result.
+            outcome: Cell::new("shared"),
             trace: RefCell::new(tracked.then(Trace::default)),
         }
     }
