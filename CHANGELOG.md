@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
+- Read and write JSON with `json.decode` and `json.encode`. Use `json.null` for null values and `json.array()` for empty arrays.
 - Use `fs` and `fs.path()` for task-relative file operations, path composition, directory traversal and globbing. Pass paths directly to `sh` argument lists, working directories and redirections.
 - `sh(command, options)` returns a result table and supports command-specific working directories, environment overrides, timeouts, input, output capture and redirection. Use `check = false` to handle failures in Lua.
 - Watch tasks with `-w` / `--watch`. Cache inputs, outputs and dependencies are tracked automatically. Use `watch` for extra globs and restart options.
