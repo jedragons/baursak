@@ -2,6 +2,7 @@
 
 ---@class TaskCache
 ---@field inputs? PathLike[] Relative file globs. Prefix exclusions with !.
+---@field depfile? PathLike Make-style dependency file refreshed by the action. Relative paths use working_dir. Keep discovery inputs in inputs.
 ---@field outputs? PathLike[] Files to verify before skipping the task.
 ---@field env? string[] Exact environment variable names.
 ---@field hash? "auto"|"content" Defaults to "auto".

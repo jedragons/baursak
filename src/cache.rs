@@ -1,3 +1,4 @@
+mod depfile;
 pub(crate) mod files;
 mod lua;
 mod trace;
@@ -19,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use tokio::task::spawn_blocking;
 
 use crate::{builtins::fs::LuaPath, task::Task, taskfile::Taskfile};
+use depfile::Depfile;
 use files::{Files, Patterns};
 
 const SCHEMA: &str = "v2";
@@ -35,6 +37,8 @@ pub enum Mode {
 pub struct Config {
     pub(crate) inputs: Vec<String>,
     pub(crate) outputs: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    depfile: Option<PathBuf>,
     env: Vec<String>,
     hash: Mode,
 }
@@ -49,6 +53,7 @@ impl FromLua for Config {
             match key.as_str() {
                 "inputs" => config.inputs = LuaPath::glob_list(Table::from_lua(value, lua)?)?,
                 "outputs" => config.outputs = LuaPath::glob_list(Table::from_lua(value, lua)?)?,
+                "depfile" => config.depfile = Some(LuaPath::from_lua(value, lua)?.0),
                 "env" => config.env = lua.from_value(value)?,
                 "hash" => config.hash = lua.from_value(value)?,
                 _ => return Err(Error::runtime(format!("unknown cache field `{key}`"))),
@@ -62,8 +67,8 @@ impl FromLua for Config {
 
 impl Config {
     fn validate(&self) -> io::Result<()> {
-        if self.inputs.is_empty() && self.env.is_empty() {
-            return Err(io::Error::other("expected inputs or env"));
+        if self.inputs.is_empty() && self.env.is_empty() && self.depfile.is_none() {
+            return Err(io::Error::other("expected inputs or env or depfile"));
         }
 
         for name in &self.env {
@@ -91,6 +96,7 @@ pub struct Pending {
     explain_task: Option<String>,
     path: PathBuf,
     cwd: PathBuf,
+    depfile: Option<Depfile>,
     inputs: Patterns,
     outputs: Patterns,
     mode: Mode,
@@ -113,6 +119,10 @@ impl Config {
             explain_task: taskfile.options.explain.then(|| task.name.clone()),
             path,
             cwd: task.working_dir.clone(),
+            depfile: self
+                .depfile
+                .as_ref()
+                .map(|p| Depfile::new(task.working_dir.join(p))),
             inputs: Patterns::new(&self.inputs)?,
             outputs: Patterns::new(&self.outputs)?,
             mode: self.hash,
@@ -182,6 +192,7 @@ impl Pending {
             return self.miss(reason);
         }
 
+        self.snapshot.discovered = old.discovered;
         self.snapshot.trace = old.trace;
         // Refresh changed timestamps, including those of nested outputs.
         if digest(&self.snapshot)? != checksum {
@@ -192,12 +203,16 @@ impl Pending {
         Ok(Lookup::Hit(self.snapshot))
     }
 
-    fn miss(self, reason: &'static str) -> io::Result<Lookup> {
+    fn miss(mut self, reason: &'static str) -> io::Result<Lookup> {
         // Invalidate before spawning so failed or interrupted runs leave no entry.
         if let Err(error) = fs::remove_file(&self.path)
             && error.kind() != io::ErrorKind::NotFound
         {
             return Err(error);
+        }
+
+        if let Some(depfile) = &mut self.depfile {
+            depfile.before_run();
         }
 
         self.explain(format_args!("miss ({reason})"));
@@ -216,6 +231,10 @@ impl Pending {
             return Ok(Some("inputs changed"));
         }
 
+        if !old.discovered.refresh(&self.cwd, self.mode)? {
+            return Ok(Some("depfile inputs changed or missing"));
+        }
+
         let mut outputs = self.outputs.scan(&self.cwd)?;
         if !outputs.all_matched {
             return Ok(Some("missing output"));
@@ -223,7 +242,7 @@ impl Pending {
         if !outputs.files.same_sizes(&old.outputs)
             || !outputs
                 .files
-                .verify_outputs(&self.cwd, self.mode, &old.outputs)?
+                .verify_contents(&self.cwd, self.mode, &old.outputs)?
         {
             return Ok(Some("outputs changed"));
         }
@@ -235,6 +254,43 @@ impl Pending {
 
         self.snapshot.outputs = outputs.files;
         Ok(None)
+    }
+
+    pub async fn discover(&mut self) -> io::Result<bool> {
+        let Some(depfile) = self.depfile.take() else {
+            return Ok(true);
+        };
+
+        let cwd = self.cwd.clone();
+        let mut paths = spawn_blocking(move || depfile.read(&cwd)).await??;
+
+        // Static inputs are already hashed and watched, including discovery sources.
+        paths.retain(|path| {
+            path.strip_prefix(&self.cwd)
+                .ok()
+                .and_then(|relative| self.snapshot.inputs.stamp(relative))
+                .is_none()
+        });
+
+        if paths.is_empty() {
+            return Ok(true);
+        }
+
+        if crate::watch::active() {
+            for path in &paths {
+                crate::watch::file(path);
+            }
+        }
+
+        let files =
+            spawn_blocking(move || Files::literals(paths.iter().map(PathBuf::as_path))).await??;
+        let Some(files) = files else {
+            self.explain("not saved (missing depfile input)");
+            return Ok(false);
+        };
+
+        self.snapshot.discovered = files;
+        Ok(true)
     }
 
     pub async fn save(mut self: Box<Self>, trace: Trace) -> io::Result<Option<Snapshot>> {
@@ -249,6 +305,9 @@ impl Pending {
             return Ok(None);
         }
         outputs.files.hash_all(&self.cwd, self.mode, None)?;
+        self.snapshot
+            .discovered
+            .hash_all(&self.cwd, self.mode, None)?;
 
         // A command may have changed its own inputs while producing the outputs.
         let mut inputs = self.inputs.scan(&self.cwd)?.files;
@@ -276,6 +335,8 @@ pub(crate) struct Snapshot {
     fingerprint: String,
     trace: Trace,
     inputs: Files,
+    #[serde(default, skip_serializing_if = "Files::is_empty")]
+    discovered: Files,
     outputs: Files,
 }
 
@@ -348,6 +409,26 @@ mod tests {
     use std::env;
 
     #[test]
+    fn discovered_files_reuse_hashes_only_in_auto() {
+        let cwd = env::temp_dir();
+        let path = cwd.join(format!("bk-header-{}", std::process::id()));
+        fs::write(&path, "abc").unwrap();
+
+        let mut files = Files::literals(std::iter::once(path.as_path()))
+            .unwrap()
+            .unwrap();
+        files.hash_all(&cwd, Mode::Auto, None).unwrap();
+        assert_eq!(HASHED_BYTES.take(), 3);
+
+        assert!(files.refresh(&cwd, Mode::Auto).unwrap());
+        assert_eq!(HASHED_BYTES.take(), 0);
+
+        assert!(files.refresh(&cwd, Mode::Content).unwrap());
+        assert_eq!(HASHED_BYTES.take(), 3);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn unchanged_large_output_skips_content_reads_only_in_auto() {
         let cwd = env::temp_dir().join(format!("bk-io-{}", std::process::id()));
         fs::create_dir_all(&cwd).unwrap();
@@ -362,6 +443,7 @@ mod tests {
             explain_task: None,
             path: cwd.join("entry.json"),
             cwd: cwd.clone(),
+            depfile: None,
             inputs: Patterns::new(&["source".into()]).unwrap(),
             outputs: Patterns::new(&["artifact".into()]).unwrap(),
             mode,
@@ -369,6 +451,7 @@ mod tests {
                 fingerprint: "key".into(),
                 trace: Trace::default(),
                 inputs: Files::default(),
+                discovered: Files::default(),
                 outputs: Files::default(),
             },
         };

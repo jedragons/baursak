@@ -333,3 +333,33 @@ task("dev", {
     dir.write("trigger", "go");
     watch.wait_for(&dir, "log", "[cache] dev: miss (watch restart)");
 }
+
+#[test]
+fn watches_nested_depfile_inputs_on_hits_and_after_rebuilds() {
+    let dir = TempDir::new("watch-depfile");
+    dir.write("header", "one");
+    dir.write(
+        "baursak.lua",
+        r#"
+task("child", {
+    cache = { depfile = "child.d" },
+    run = function()
+        fs.append("runs", "x")
+        fs.write("child.d", "child: header")
+    end,
+})
+task("parent", {
+    cache = { inputs = {"baursak.lua"} },
+    run = function() run("child") end,
+})
+"#,
+    );
+    assert!(bk_in(dir.path(), &["parent"]).status.success());
+    let mut watch = Watcher::start(&dir, &["parent"]);
+    watch.wait_for(&dir, "log", "Watching");
+    dir.write("header", "second");
+    watch.wait_for(&dir, "runs", "xx");
+    sleep(Duration::from_millis(350));
+    dir.write("header", "third");
+    watch.wait_for(&dir, "runs", "xxx");
+}
