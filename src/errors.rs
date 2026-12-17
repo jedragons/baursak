@@ -102,21 +102,23 @@ pub enum RunError {
     NoTasksDefined,
 }
 
-// Each run() crosses a Lua thread boundary. mlua wraps the callee's RunError
-// as an external cause and adds a separate traceback for the caller.
 fn lua_message(mut error: &mlua::Error) -> String {
     let mut message = String::new();
     let mut callers = Vec::new();
+
     while let mlua::Error::CallbackError { traceback, cause } = error {
         let mlua::Error::ExternalError(source) = cause.as_ref() else {
             break;
         };
+
         let Some(RunError::Lua { task, error: inner }) = source.downcast_ref::<RunError>() else {
             break;
         };
+
         let Some(frames) = traceback.strip_prefix("stack traceback:\n") else {
             break;
         };
+
         message.push_str(&format!("running task `{task}`: "));
         callers.push(frames);
         error = inner;
@@ -126,19 +128,20 @@ fn lua_message(mut error: &mlua::Error) -> String {
     if !callers.is_empty() && !message.contains("\nstack traceback:\n") {
         message.push_str("\nstack traceback:");
     }
+
     for frames in callers.into_iter().rev() {
-        // Skip the C poll function and mlua's async shim at run() boundaries.
-        // Leave user frames, including repeated recursive calls, intact.
-        let skip = match frames.lines().nth(1) {
+        let skip_c_poll = match frames.lines().nth(1) {
             Some(line) if line.starts_with("\t__mlua_async_poll:") => 2,
             _ => 0,
         };
-        for frame in frames.lines().skip(skip) {
+
+        for frame in frames.lines().skip(skip_c_poll) {
             if !message.ends_with('\n') {
                 message.push('\n');
             }
             message.push_str(frame);
         }
     }
+
     message
 }
