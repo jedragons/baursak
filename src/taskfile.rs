@@ -5,14 +5,14 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use mlua::{Lua, StdLib, Table, Thread};
+use mlua::{Lua, StdLib, Table};
 use tokio::fs;
 
 use crate::{
     builtins::add_builtins,
     errors::WorkspaceError,
     stdlib::wrap_stdlib,
-    task::{Task, TaskMap},
+    task::{self, TaskMap},
 };
 
 #[derive(Debug, Clone)]
@@ -36,7 +36,6 @@ pub struct TaskfileInner {
     pub rerun: bool,
     pub directory: PathBuf,
     pub tasks: TaskMap,
-    running: Mutex<Vec<(Thread, Arc<Task>)>>,
     sources: Mutex<HashMap<String, Option<Vec<String>>>>,
 }
 
@@ -68,7 +67,6 @@ impl Taskfile {
             rerun,
             directory,
             tasks: TaskMap::default(),
-            running: Mutex::default(),
             sources: Mutex::new(sources),
         }));
 
@@ -103,28 +101,10 @@ impl Taskfile {
             .expect("App data should be in lua state")
     }
 
-    pub fn register(&self, thread: Thread, task: Arc<Task>) {
-        self.running.lock().unwrap().push((thread, task));
-    }
-
-    pub fn unregister(&self, thread: &Thread) {
-        self.running.lock().unwrap().retain(|(t, _)| t != thread);
-    }
-
-    pub fn current_task(&self, lua: &Lua) -> Option<Arc<Task>> {
-        let current = lua.current_thread();
-        self.running
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(t, _)| *t == current)
-            .map(|(_, task)| task.clone())
-    }
-
-    pub fn working_dir(&self, lua: &Lua) -> PathBuf {
-        self.current_task(lua)
-            .map(|t| t.working_dir.clone())
-            .unwrap_or_else(|| self.directory.clone())
+    pub fn working_dir(&self) -> PathBuf {
+        task::CURRENT
+            .try_with(|task| task.working_dir.clone())
+            .unwrap_or_else(|_| self.directory.clone())
     }
 }
 

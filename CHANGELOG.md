@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
+- `sh(command, options)` returns a result table and supports command-specific working directories, environment overrides, timeouts, input, output capture and redirection. Use `check = false` to handle failures in Lua.
 - Watch tasks with `-w` / `--watch`. Cache inputs, outputs and dependencies are tracked automatically. Use `watch` for extra globs and restart options.
 - Task argument records with string defaults or `optional = true`, plus positional arguments in Lua `run()` calls. Required arguments must come first.
 - Declared argument lists now reject duplicate declarations, missing required values, unknown names, duplicate assignments and excess positions. Omitting `args` keeps calls permissive. An empty list accepts no arguments.

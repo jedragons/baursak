@@ -1,0 +1,94 @@
+use std::{fs::File, io, path::Path, process::Stdio};
+
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    process::{ChildStdin, ChildStdout, Command},
+};
+
+use super::options::{Options, Redirect, Stream};
+
+pub(super) fn configure(
+    command: &mut Command,
+    cwd: &Path,
+    opts: &Options,
+) -> io::Result<Option<ChildStdout>> {
+    command.stdin(match &opts.stdin {
+        _ if opts.input.is_some() => Stdio::piped(),
+        Stream::Inherit => Stdio::inherit(),
+        Stream::Null => Stdio::null(),
+        Stream::File(path) => File::open(cwd.join(&path.file))?.into(),
+        _ => unreachable!("invalid stdin mode"),
+    });
+
+    if !matches!(opts.stderr, Stream::Stdout) {
+        command.stdout(output(cwd, &opts.stdout)?);
+        command.stderr(output(cwd, &opts.stderr)?);
+        return Ok(None);
+    }
+
+    // Duplicate the same destination before spawning. In particular, two
+    // independent pipes would lose the order of writes to stdout and stderr.
+    match &opts.stdout {
+        Stream::Capture => {
+            let (reader, writer) = io::pipe()?;
+            command.stdout(writer.try_clone()?).stderr(writer);
+            #[cfg(unix)]
+            let handle = std::os::fd::OwnedFd::from(reader);
+            #[cfg(windows)]
+            let handle = std::os::windows::io::OwnedHandle::from(reader);
+            return ChildStdout::from_std(handle.into()).map(Some);
+        }
+        Stream::File(path) => {
+            let file = open_output(cwd, path)?;
+            command.stdout(file.try_clone()?).stderr(file);
+        }
+        Stream::Null => {
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+        Stream::Inherit => {
+            command.stderr(io::stdout());
+        }
+        Stream::Stdout => unreachable!("stdout cannot redirect to itself"),
+    }
+    Ok(None)
+}
+
+fn output(cwd: &Path, stream: &Stream) -> io::Result<Stdio> {
+    match stream {
+        Stream::Inherit => Ok(Stdio::inherit()),
+        Stream::Null => Ok(Stdio::null()),
+        Stream::Capture => Ok(Stdio::piped()),
+        Stream::File(path) => Ok(open_output(cwd, path)?.into()),
+        Stream::Stdout => unreachable!("merged output handled separately"),
+    }
+}
+
+fn open_output(cwd: &Path, redirect: &Redirect) -> io::Result<File> {
+    let append = redirect.append.unwrap_or(false);
+    File::options()
+        .write(true)
+        .create(true)
+        .append(append)
+        .truncate(!append)
+        .open(cwd.join(&redirect.file))
+}
+
+pub(super) async fn write(stdin: Option<ChildStdin>, input: Option<&[u8]>) -> io::Result<()> {
+    if let (Some(mut pipe), Some(bytes)) = (stdin, input)
+        && let Err(error) = pipe.write_all(bytes).await
+        && error.kind() != io::ErrorKind::BrokenPipe
+    {
+        return Err(error);
+    }
+    Ok(())
+}
+
+pub(super) async fn read(
+    pipe: Option<impl AsyncRead + Unpin>,
+    buf: &mut Option<Vec<u8>>,
+) -> io::Result<()> {
+    if let Some(mut pipe) = pipe {
+        pipe.read_to_end(buf.insert(Vec::new())).await?;
+    }
+    Ok(())
+}

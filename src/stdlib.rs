@@ -56,7 +56,7 @@ fn wrap_function(lua: &Lua, original: Function, path_args: &'static [usize]) -> 
                 continue;
             }
 
-            let dir = working_dir.get_or_insert_with(|| Taskfile::get(lua).working_dir(lua));
+            let dir = working_dir.get_or_insert_with(|| Taskfile::get(lua).working_dir());
             args[i] = Value::String(path_to_lua(lua, &dir.join(path))?);
         }
 

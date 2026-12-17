@@ -22,14 +22,14 @@
 - [x] Validate task argument declarations and invocations
 - [x] Load variables from `.env` files
 - [x] Watch mode: rerun tasks when their inputs change
+- [x] Configure command execution with `sh(command, options)`
+- [x] Capture command output in Lua
 
 ## Next
 
-- [ ] Make `sh` more convenient to use
 - [ ] Write documentation for common use cases
 - [ ] Builtin filesystem and path helpers
 - [ ] Run shared dependencies once per invocation for equivalent arguments and context
-- [ ] Capture command output in Lua
 - [ ] JSON encoding and decoding
 - [ ] Cache diagnostics and task timings
 - [ ] Discover dependencies dynamically via depfiles

@@ -67,17 +67,6 @@ pub fn shell_command(cmd: &str, env: &EnvironmentAdditions) -> Command {
     command
 }
 
-pub async fn run_program(
-    program: &str,
-    args: &[String],
-    cwd: &Path,
-    env: &EnvironmentAdditions,
-) -> Result<i32, io::Error> {
-    let mut command = Command::new(program);
-    command.args(args).envs(env.additions());
-    do_run(command, cwd).await
-}
-
 async fn do_run(mut command: Command, cwd: &Path) -> Result<i32, io::Error> {
     command.current_dir(cwd);
     let result = crate::watch::process::spawn(command)?.wait().await?;

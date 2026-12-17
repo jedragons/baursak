@@ -7,7 +7,7 @@ use std::{
 };
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap};
-use tokio::process::{ChildStdin, ChildStdout, Command};
+use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
 
 use super::SESSION;
 
@@ -29,14 +29,20 @@ impl Cleanup {
 pub struct Child {
     pub stdin: Option<ChildStdin>,
     pub stdout: Option<ChildStdout>,
+    pub stderr: Option<ChildStderr>,
     process: Option<Process>,
     cleanup: Option<Cleanup>,
 }
 
 pub fn spawn(command: Command) -> io::Result<Child> {
+    spawn_command(command, false)
+}
+
+/// A timeout needs the same tree-wide cancellation as watch mode.
+pub fn spawn_command(command: Command, timed: bool) -> io::Result<Child> {
     let cleanup = SESSION.try_with(|s| s.borrow().children.clone()).ok();
     let mut command = CommandWrap::from(command);
-    if cleanup.is_some() {
+    if timed || cleanup.is_some() {
         #[cfg(unix)]
         command.wrap(process_wrap::tokio::ProcessGroup::leader());
         #[cfg(windows)]
@@ -46,12 +52,20 @@ pub fn spawn(command: Command) -> io::Result<Child> {
     Ok(Child {
         stdin: process.stdin().take(),
         stdout: process.stdout().take(),
+        stderr: process.stderr().take(),
         process: Some(process),
         cleanup,
     })
 }
 
 impl Child {
+    pub async fn terminate(&mut self) -> io::Result<()> {
+        // The command can exit between the deadline and the kill request.
+        let _ = self.process.as_mut().unwrap().start_kill();
+        self.wait().await?;
+        Ok(())
+    }
+
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
         let result = self.process.as_mut().unwrap().wait().await?;
         self.cleanup = None;
