@@ -17,6 +17,7 @@ use crate::{
     errors::RunError,
     shell,
     taskfile::Taskfile,
+    watch,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -122,6 +123,7 @@ pub struct Task {
     pub quiet: bool,
     pub cache: Option<Config>,
     pub dotenv: Selection,
+    pub watch: watch::Config,
 }
 
 // Resolve the full declared dependency tree before starting any sibling.
@@ -172,6 +174,15 @@ impl PreparedTask {
         })
     }
 
+    fn watch(&self, file: &Taskfile, stack: &mut Vec<String>) {
+        watch::task(file, &self.task, stack);
+        stack.push(self.task.name.clone());
+        for dependency in &self.depends {
+            dependency.watch(file, stack);
+        }
+        stack.pop();
+    }
+
     async fn execute(self, lua: Lua) -> Result<Option<Call>, RunError> {
         let (mut stack, locked, parent_tracked) = Scope::parent();
         stack.push(self.task.name.clone());
@@ -219,6 +230,7 @@ impl Task {
             quiet: false,
             cache: None,
             dotenv: Selection::Default,
+            watch: watch::Config::default(),
         })
     }
 
@@ -230,6 +242,7 @@ impl Task {
         doc_comment: Option<String>,
     ) -> mlua::Result<Self> {
         let mut dotenv = Selection::Default;
+        let mut watch = watch::Config::default();
         let (action, aliases, args, metadata) = match &value {
             Value::String(cmd) => (
                 TaskAction::Shell(cmd.to_string_lossy()),
@@ -245,6 +258,9 @@ impl Task {
             ),
             Value::Table(table) => {
                 dotenv = table.get("dotenv")?;
+                watch = table.get("watch").map_err(|e| {
+                    mlua::Error::external(format!("task `{name}`: invalid watch: {e}"))
+                })?;
                 let run = match table.get("run")? {
                     Value::String(cmd) => TaskAction::Shell(cmd.to_string_lossy()),
                     Value::Function(function) => TaskAction::Function(function),
@@ -312,6 +328,7 @@ impl Task {
             quiet,
             cache: metadata.cache,
             dotenv,
+            watch,
         })
     }
 
@@ -335,6 +352,9 @@ impl Task {
     ) -> Result<Option<Call>, RunError> {
         let mut stack = Scope::parent().0;
         let prepared = PreparedTask::new(self.clone(), &tasks, args, target, &mut stack)?;
+        if watch::active() {
+            prepared.watch(&Taskfile::get(&lua), &mut stack);
+        }
         prepared.execute(lua).await
     }
 
@@ -400,12 +420,15 @@ impl Task {
                     &file,
                     self,
                     Snapshot::from_trace(fingerprint.clone(), trace),
-                    !reusable,
+                    !reusable || watch::forced(&self.name),
                 )
                 .await
                 .map_err(cache_error)?
             {
                 Lookup::Hit(hit) => {
+                    if watch::active() {
+                        hit.watch(&file, &mut Scope::parent().0);
+                    }
                     println!("[cached] {}", self.name);
                     return Ok(Some(invocation.finish(target, hit)));
                 }
@@ -419,7 +442,9 @@ impl Task {
         };
 
         ACTIVE.with(|s| *s.trace.borrow_mut() = reusable.then_some(trace));
+        let writing = watch::writing(&self.name);
         self.action(lua, args, command, env).await?;
+        drop(writing);
         let Some(trace) = ACTIVE.with(|s| s.trace.take()) else {
             return Ok(None);
         };
@@ -503,6 +528,9 @@ impl Task {
                 command: original_cmd.to_owned(),
             })?;
 
+        if watch::restart_on_exit(self, code) {
+            return Err(RunError::Restart(code));
+        }
         if code != 0 {
             return Err(RunError::ExitCode {
                 task: self.name.clone(),

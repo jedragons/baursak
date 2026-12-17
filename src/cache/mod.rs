@@ -1,4 +1,4 @@
-mod files;
+pub(crate) mod files;
 mod lua;
 mod trace;
 
@@ -32,8 +32,8 @@ pub enum Mode {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    inputs: Vec<String>,
-    outputs: Vec<String>,
+    pub(crate) inputs: Vec<String>,
+    pub(crate) outputs: Vec<String>,
     env: Vec<String>,
     hash: Mode,
 }

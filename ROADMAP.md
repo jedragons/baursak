@@ -21,12 +21,12 @@
 - [x] Optional task arguments and string defaults
 - [x] Validate task argument declarations and invocations
 - [x] Load variables from `.env` files
+- [x] Watch mode: rerun tasks when their inputs change
 
 ## Next
 
 - [ ] Make `sh` more convenient to use
 - [ ] Write documentation for common use cases
-- [ ] Watch mode: rerun tasks when their inputs change
 - [ ] Builtin filesystem and path helpers
 - [ ] Run shared dependencies once per invocation for equivalent arguments and context
 - [ ] Capture command output in Lua

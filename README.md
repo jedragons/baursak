@@ -41,6 +41,7 @@ Options:
   -d, --directory <DIRECTORY>  [default: .]
   -f, --file <FILE>            [default: baursak.lua]
   -r, --rerun                  Run cached tasks and their dependencies again
+  -w, --watch                  Watch for changes and rerun the task
   -h, --help                   Print help
 
 Commands:

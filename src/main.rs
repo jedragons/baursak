@@ -15,6 +15,7 @@ mod shell;
 mod stdlib;
 mod task;
 mod taskfile;
+mod watch;
 mod workspace;
 
 const META_FILE: &str = include_str!("meta.lua");
@@ -30,6 +31,10 @@ struct Cli {
     /// Run cached tasks and their dependencies again
     #[arg(short, long)]
     rerun: bool,
+
+    /// Watch for changes and rerun the task
+    #[arg(short, long, conflicts_with_all = ["list", "dump", "definitions"])]
+    watch: bool,
 
     #[arg()]
     task: Option<String>,
@@ -74,6 +79,10 @@ async fn run_main() -> Result<(), BaursakError> {
 
     std::env::set_current_dir(&cli.directory)
         .map_err(|e| BaursakError::io(e, format!("could not cd into {:?}", cli.directory)))?;
+
+    if cli.watch {
+        return watch::run(&cli).await;
+    }
 
     if cli.subcommand.dump {
         let contents = Workspace::read_current_file(cli.file.as_deref()).await?;

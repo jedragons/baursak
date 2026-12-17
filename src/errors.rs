@@ -51,6 +51,9 @@ pub enum WorkspaceError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
+    #[error("restart requested (exit code {0})")]
+    Restart(i32),
+
     #[error("running task `{task}`: {message}")]
     Arguments { task: String, message: String },
 
