@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Task definitions reject unknown fields and leave the caller's Lua table intact.
+- `bk --definitions` generates LuaLS definitions without loading or running a taskfile.
+- `working_dir`, dotenv files, cache inputs and outputs, and watch patterns accept both strings and `fs.path()` values.
+
 ### Added
 
 - Use `fs` and `fs.path()` for task-relative file operations, path composition, directory traversal and globbing. Pass paths directly to `sh` argument lists, working directories and redirections.

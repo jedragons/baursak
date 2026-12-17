@@ -50,34 +50,17 @@ fn operations(lua: &Lua) -> Result<Table> {
         "is_symlink",
         lua.create_function(|lua, p: LuaPath| Ok(p.absolute(lua).is_symlink()))?,
     )?;
+
     ops.set("stat", lua.create_function(stat)?)?;
     ops.set("read", lua.create_function(read)?)?;
-    ops.set(
-        "write",
-        lua.create_function(|lua, (p, data): (LuaPath, LuaString)| {
-            let path = p.absolute(lua);
-            at(&path, fs::write(&path, data.as_bytes()))
-        })?,
-    )?;
+    ops.set("write", lua.create_function(write)?)?;
     ops.set("append", lua.create_function(append)?)?;
     ops.set("touch", lua.create_function(touch)?)?;
     ops.set("mkdir", lua.create_function(mkdir)?)?;
     ops.set("copy", lua.create_function(copy::copy)?)?;
-    ops.set(
-        "rename",
-        lua.create_function(|lua, (src, dst): (LuaPath, LuaPath)| {
-            let src = src.absolute(lua);
-            let dst = dst.absolute(lua);
-            fs::rename(&src, &dst).map_err(|e| {
-                Error::external(format!(
-                    "rename {} to {}: {e}",
-                    src.display(),
-                    dst.display()
-                ))
-            })
-        })?,
-    )?;
+    ops.set("rename", lua.create_function(rename)?)?;
     ops.set("remove", lua.create_function(remove)?)?;
+
     ops.set(
         "list",
         lua.create_function(|lua, p| walk::entries(lua, p, false, None))?,
@@ -96,11 +79,13 @@ fn at<T>(path: &Path, result: io::Result<T>) -> Result<T> {
 fn stat(lua: &Lua, p: LuaPath) -> Result<Table> {
     let path = p.absolute(lua);
     let meta = at(&path, fs::symlink_metadata(&path))?;
+
     let result = lua.create_table()?;
     result.set("size", meta.len())?;
     result.set("is_file", meta.is_file())?;
     result.set("is_dir", meta.is_dir())?;
     result.set("is_symlink", meta.is_symlink())?;
+
     let modified = at(&path, meta.modified())?;
     let seconds = match modified.duration_since(SystemTime::UNIX_EPOCH) {
         Ok(d) => d.as_secs_f64(),
@@ -113,6 +98,11 @@ fn stat(lua: &Lua, p: LuaPath) -> Result<Table> {
 fn read(lua: &Lua, p: LuaPath) -> Result<LuaString> {
     let path = p.absolute(lua);
     lua.create_string(at(&path, fs::read(&path))?)
+}
+
+fn write(lua: &Lua, (p, data): (LuaPath, LuaString)) -> Result<()> {
+    let path = p.absolute(lua);
+    at(&path, fs::write(&path, data.as_bytes()))
 }
 
 fn append(lua: &Lua, (p, data): (LuaPath, LuaString)) -> Result<()> {
@@ -151,17 +141,32 @@ struct Mkdir {
 fn mkdir(lua: &Lua, (p, opts): (LuaPath, Option<Table>)) -> Result<()> {
     let opts: Mkdir = options(lua, opts)?;
     let path = p.absolute(lua);
+
     if opts.parents
         && let Some(parent) = path.parent()
     {
         at(parent, fs::create_dir_all(parent))?;
     }
+
     match fs::create_dir(&path) {
         Err(e) if opts.exist_ok && e.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => {
             Ok(())
         }
         result => at(&path, result),
     }
+}
+
+fn rename(lua: &Lua, (src, dst): (LuaPath, LuaPath)) -> Result<()> {
+    let src = src.absolute(lua);
+    let dst = dst.absolute(lua);
+
+    fs::rename(&src, &dst).map_err(|e| {
+        Error::external(format!(
+            "rename {} to {}: {e}",
+            src.display(),
+            dst.display()
+        ))
+    })
 }
 
 #[derive(Default, Deserialize)]
@@ -178,6 +183,7 @@ fn remove(lua: &Lua, (p, opts): (LuaPath, Option<Table>)) -> Result<()> {
         Err(e) if opts.missing_ok && e.kind() == io::ErrorKind::NotFound => return Ok(()),
         result => at(&path, result)?,
     };
+
     if meta.is_dir() {
         if opts.recursive {
             let cwd = Taskfile::get(lua).working_dir();
@@ -191,6 +197,7 @@ fn remove(lua: &Lua, (p, opts): (LuaPath, Option<Table>)) -> Result<()> {
         }
         return at(&path, fs::remove_dir(&path));
     }
+
     #[cfg(windows)]
     {
         use std::os::windows::fs::FileTypeExt;
@@ -198,5 +205,6 @@ fn remove(lua: &Lua, (p, opts): (LuaPath, Option<Table>)) -> Result<()> {
             return at(&path, fs::remove_dir(&path));
         }
     }
+
     at(&path, fs::remove_file(&path))
 }

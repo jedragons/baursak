@@ -1,32 +1,24 @@
 mod args;
+mod execute;
 
 pub use args::{Argument, ResolvedArgs, TaskArgs};
 
 use std::{
-    cell::{Cell, RefCell},
     path::PathBuf,
     sync::{Arc, RwLock},
 };
 
-use mlua::{Function, Lua, LuaSerdeExt as _, Value};
-use serde::Deserialize;
+use mlua::{Error, FromLua, Function, Lua, LuaSerdeExt as _, Value};
 
-use crate::{
-    cache::{self, ACTIVE, Call, Config, Invocation, Lookup, Scope, Snapshot, Trace},
-    dotenv::{self, EnvironmentAdditions, Selection},
-    errors::RunError,
-    shell,
-    taskfile::Taskfile,
-    watch,
-};
+use crate::{builtins::fs::LuaPath, cache::Config, dotenv::Selection, errors::RunError, watch};
 
 tokio::task_local! {
     pub static CURRENT: Arc<Task>;
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct TaskMap {
-    tasks: Arc<RwLock<Vec<Arc<Task>>>>,
+    tasks: RwLock<Vec<Arc<Task>>>,
 }
 
 impl TaskMap {
@@ -76,45 +68,46 @@ pub enum TaskAction {
     Alias(String),
 }
 
-#[derive(Debug, Default, Clone, Deserialize)]
-pub struct TaskMetadata {
-    pub description: Option<String>,
-    #[serde(default)]
-    pub depends: Vec<String>,
-    pub working_dir: Option<PathBuf>,
-    pub private: Option<bool>,
-    pub quiet: Option<bool>,
-    pub cache: Option<Config>,
-}
-
-fn parse_aliases(value: Value) -> mlua::Result<Vec<String>> {
-    match value {
-        Value::Nil => Ok(Vec::new()),
-        Value::String(alias) => Ok(vec![alias.to_string_lossy()]),
-        Value::Table(table) => {
-            let mut aliases = Vec::new();
-            for val in table.sequence_values::<Value>() {
-                let Value::String(s) = val? else {
-                    return Err(mlua::Error::external(
-                        "invalid aliases: expected string or list of strings",
-                    ));
-                };
-                aliases.push(s.to_string_lossy());
-            }
-            if table.pairs::<Value, Value>().count() != aliases.len() {
-                return Err(mlua::Error::external(
-                    "invalid aliases: expected string or list of strings",
-                ));
-            }
-            Ok(aliases)
+impl TaskAction {
+    fn parse(value: Value) -> mlua::Result<Self> {
+        match value {
+            Value::String(cmd) => Ok(Self::Shell(cmd.to_string_lossy())),
+            Value::Function(function) => Ok(Self::Function(function)),
+            _ => Err(Error::runtime("expected a shell command or Lua function")),
         }
-        _ => Err(mlua::Error::external(
-            "invalid aliases: expected string or list of strings",
-        )),
     }
 }
 
-#[derive(Debug, Clone)]
+fn parse_aliases(value: Value) -> mlua::Result<Vec<String>> {
+    let invalid = || Error::runtime("expected a string or list of strings");
+    let aliases = match value {
+        Value::String(alias) => vec![alias.to_string_lossy()],
+        Value::Table(table) => {
+            let mut aliases = Vec::new();
+
+            for entry in table.sequence_values::<Value>() {
+                let Value::String(alias) = entry? else {
+                    return Err(invalid());
+                };
+                aliases.push(alias.to_string_lossy());
+            }
+
+            if table.pairs::<Value, Value>().count() != aliases.len() {
+                return Err(invalid());
+            }
+            aliases
+        }
+        _ => return Err(invalid()),
+    };
+
+    if aliases.iter().any(String::is_empty) {
+        return Err(Error::runtime("task alias cannot be empty"));
+    }
+
+    Ok(aliases)
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct Task {
     pub name: String,
     pub description: Option<String>,
@@ -130,83 +123,17 @@ pub struct Task {
     pub watch: watch::Config,
 }
 
-// Resolve the full declared dependency tree before starting any sibling.
-struct PreparedTask {
-    task: Arc<Task>,
-    target: String,
-    args: ResolvedArgs,
-    depends: Vec<PreparedTask>,
-}
-
-impl PreparedTask {
-    fn new(
-        task: Arc<Task>,
-        tasks: &TaskMap,
-        args: TaskArgs,
-        target: String,
-        stack: &mut Vec<String>,
-    ) -> Result<Self, RunError> {
-        let task = resolve_alias(task, tasks)?;
-        if stack.contains(&task.name) {
-            stack.push(task.name.clone());
-            return Err(RunError::DependencyCycle(stack.join(" -> ")));
-        }
-        let args = args.resolve(&task)?;
-        stack.push(task.name.clone());
-        let mut depends = Vec::new();
-        for name in &task.depends {
-            let child = tasks
-                .get(name)
-                .ok_or_else(|| RunError::DependencyNotFound {
-                    task: task.name.clone(),
-                    search: name.clone(),
-                })?;
-            depends.push(Self::new(
-                child,
-                tasks,
-                TaskArgs::default(),
-                name.clone(),
-                stack,
-            )?);
-        }
-        stack.pop();
-        Ok(Self {
-            task,
-            target,
-            args,
-            depends,
-        })
-    }
-
-    fn watch(&self, file: &Taskfile, stack: &mut Vec<String>) {
-        watch::task(file, &self.task, stack);
-        stack.push(self.task.name.clone());
-        for dependency in &self.depends {
-            dependency.watch(file, stack);
-        }
-        stack.pop();
-    }
-
-    async fn execute(self, lua: Lua) -> Result<Option<Call>, RunError> {
-        let (mut stack, locked, parent_tracked) = Scope::parent();
-        stack.push(self.task.name.clone());
-        let tracked = self.task.cache.is_some() || parent_tracked;
-        let scope = Scope {
-            stack,
-            locked: Cell::new(locked),
-            trace: RefCell::new(tracked.then(Trace::default)),
-        };
-        ACTIVE
-            .scope(
-                scope,
-                self.task
-                    .run_scoped(lua, self.depends, self.args, self.target),
-            )
-            .await
-    }
-}
-
 impl Task {
+    fn new(name: String, working_dir: PathBuf, description: Option<String>) -> Self {
+        Self {
+            private: name.starts_with('_'),
+            name,
+            description,
+            working_dir,
+            ..Self::default()
+        }
+    }
+
     pub fn new_alias(
         name: String,
         target: String,
@@ -214,28 +141,15 @@ impl Task {
         doc_comment: Option<String>,
     ) -> mlua::Result<Self> {
         if name.is_empty() {
-            return Err(mlua::Error::external("alias name cannot be empty"));
+            return Err(Error::runtime("alias name cannot be empty"));
         }
         if target.is_empty() {
-            return Err(mlua::Error::external("alias target cannot be empty"));
+            return Err(Error::runtime("alias target cannot be empty"));
         }
 
-        let private = name.starts_with('_');
-
-        Ok(Task {
-            name,
-            description: doc_comment,
-            run: TaskAction::Alias(target),
-            working_dir,
-            depends: Vec::new(),
-            args: None,
-            aliases: Vec::new(),
-            private,
-            quiet: false,
-            cache: None,
-            dotenv: Selection::Default,
-            watch: watch::Config::default(),
-        })
+        let mut task = Self::new(name, working_dir, doc_comment);
+        task.run = TaskAction::Alias(target);
+        Ok(task)
     }
 
     pub fn from_lua(
@@ -245,330 +159,75 @@ impl Task {
         working_dir: PathBuf,
         doc_comment: Option<String>,
     ) -> mlua::Result<Self> {
-        let mut dotenv = Selection::Default;
-        let mut watch = watch::Config::default();
-        let (action, aliases, args, metadata) = match &value {
-            Value::String(cmd) => (
-                TaskAction::Shell(cmd.to_string_lossy()),
-                Vec::new(),
-                None,
-                None,
-            ),
-            Value::Function(function) => (
-                TaskAction::Function(function.to_owned()),
-                Vec::new(),
-                None,
-                None,
-            ),
-            Value::Table(table) => {
-                dotenv = table.get("dotenv")?;
-                watch = table.get("watch").map_err(|e| {
-                    mlua::Error::external(format!("task `{name}`: invalid watch: {e}"))
-                })?;
-                let run = match table.get("run")? {
-                    Value::String(cmd) => TaskAction::Shell(cmd.to_string_lossy()),
-                    Value::Function(function) => TaskAction::Function(function),
-                    Value::Nil => TaskAction::None,
-                    _ => {
-                        return Err(mlua::Error::external(
-                            "invalid action: expected string or function",
-                        ));
-                    }
-                };
-                table.remove("run")?;
-                let aliases = parse_aliases(table.get("aliases")?)?;
-                table.remove("aliases")?;
-                let args = Argument::parse_list(lua, table.get("args")?).map_err(|e| {
-                    mlua::Error::external(format!("task `{name}`: invalid args: {e}"))
-                })?;
-                let metadata: TaskMetadata = lua.from_value(Value::Table(table.to_owned()))?;
-                (run, aliases, args, Some(metadata))
-            }
-            _ => {
-                return Err(mlua::Error::external(
-                    "invalid task description: expected string, table or function",
-                ));
-            }
+        let mut task = Self::new(name, working_dir, doc_comment);
+
+        let Value::Table(table) = value else {
+            task.run = TaskAction::parse(value)?;
+            return Ok(task);
         };
 
-        let metadata = metadata.unwrap_or_default();
-
-        if let Some(config) = &metadata.cache {
-            if matches!(action, TaskAction::None) {
-                return Err(mlua::Error::external(format!(
-                    "task `{name}`: cache requires a shell command or Lua function"
-                )));
-            }
-            config
-                .validate()
-                .map_err(|e| mlua::Error::external(format!("task `{name}`: invalid cache: {e}")))?;
-        }
-
-        if aliases.iter().any(|a| a.is_empty()) {
-            return Err(mlua::Error::external("task alias cannot be empty"));
-        }
-
-        let working_dir = match metadata.working_dir {
-            Some(dir) if dir.is_relative() => working_dir.join(dir),
-            Some(dir) => dir,
-            None => working_dir,
-        };
-        let description = match metadata.description {
-            Some(raw) => normalize_description(&raw),
-            None => doc_comment,
-        };
-        let private = metadata.private.unwrap_or_else(|| name.starts_with('_'));
-        let quiet = metadata.quiet.unwrap_or(false);
-
-        Ok(Task {
-            name,
-            description,
-            run: action,
-            working_dir,
-            depends: metadata.depends,
-            args,
-            aliases,
-            private,
-            quiet,
-            cache: metadata.cache,
-            dotenv,
-            watch,
-        })
-    }
-
-    pub async fn run(
-        self: Arc<Self>,
-        lua: Lua,
-        tasks: TaskMap,
-        args: impl Into<TaskArgs>,
-    ) -> Result<(), RunError> {
-        self.execute(lua, tasks, args.into(), self.name.clone())
-            .await
-            .map(|_| ())
-    }
-
-    pub(crate) async fn execute(
-        self: &Arc<Self>,
-        lua: Lua,
-        tasks: TaskMap,
-        args: TaskArgs,
-        target: String,
-    ) -> Result<Option<Call>, RunError> {
-        let mut stack = Scope::parent().0;
-        let prepared = PreparedTask::new(self.clone(), &tasks, args, target, &mut stack)?;
-        if watch::active() {
-            prepared.watch(&Taskfile::get(&lua), &mut stack);
-        }
-        prepared.execute(lua).await
-    }
-
-    async fn run_scoped(
-        self: &Arc<Self>,
-        lua: Lua,
-        depends: Vec<PreparedTask>,
-        args: ResolvedArgs,
-        target: String,
-    ) -> Result<Option<Call>, RunError> {
-        let (locked, tracked) = ACTIVE.with(|s| (s.locked.get(), s.trace.borrow().is_some()));
-        let depends = Self::dependencies(&lua, depends, locked).await?;
-        let file = Taskfile::get(&lua);
-        let env =
-            EnvironmentAdditions::load(&file, &self.dotenv).map_err(|error| RunError::Dotenv {
-                task: self.name.clone(),
-                error,
-            })?;
-        let variables = Variables {
-            args: &args,
-            env: &env,
-            names: RefCell::default(),
-        };
-        let command = if let TaskAction::Shell(cmd) = &self.run {
-            Some(subst::substitute(cmd, &variables).map_err(|error| {
-                RunError::SubstitutionError {
-                    task: self.name.clone(),
-                    error,
-                    command: env.display(cmd).to_owned(),
-                }
-            })?)
-        } else {
-            None
+        let mut apply = |key: &str, value| {
+            task.set_field(lua, key, value).map_err(|error| {
+                Error::external(format!("task `{}`: invalid {key}: {error}", task.name))
+            })
         };
 
-        if !tracked {
-            self.action(args, command, env).await?;
-            return Ok(None);
-        }
-        let cache_error = |error| RunError::Cache {
-            task: self.name.clone(),
-            error,
-        };
-        let _guard =
-            if !locked && self.cache.is_some() && matches!(self.run, TaskAction::Function(_)) {
-                ACTIVE.with(|s| s.locked.set(true));
-                Some(cache::lua_lock(&file).await.map_err(cache_error)?)
-            } else {
-                None
-            };
-
-        let invocation =
-            Invocation::new(&args, variables.names.into_inner()).map_err(cache_error)?;
-        let fingerprint = invocation.fingerprint(&file, self, &env);
-        let reusable = fingerprint.is_some() && depends.is_some();
-        let fingerprint = fingerprint.unwrap_or_default();
-        let mut trace = Trace::default();
-        trace.calls = depends.unwrap_or_default();
-
-        let (pending, trace) = if let Some(config) = &self.cache {
-            match config
-                .lookup(
-                    &file,
-                    self,
-                    Snapshot::from_trace(fingerprint.clone(), trace),
-                    !reusable || watch::forced(&self.name),
-                )
-                .await
-                .map_err(cache_error)?
-            {
-                Lookup::Hit(hit) => {
-                    if watch::active() {
-                        hit.watch(&file, &mut Scope::parent().0);
-                    }
-                    println!("[cached] {}", self.name);
-                    return Ok(Some(invocation.finish(target, hit)));
-                }
-                Lookup::Miss(mut entry) => {
-                    let trace = entry.take_trace();
-                    (Some(entry), trace)
+        // Preserve the fields that can inherit Lua defaults through __index.
+        if table.metatable().is_some() {
+            for key in ["dotenv", "watch", "run", "aliases", "args"] {
+                if table.raw_get::<Value>(key)?.is_nil()
+                    && let Some(value) = table.get::<Option<Value>>(key)?
+                {
+                    apply(key, value)?;
                 }
             }
-        } else {
-            (None, trace)
-        };
-
-        ACTIVE.with(|s| *s.trace.borrow_mut() = reusable.then_some(trace));
-        let writing = watch::writing(&self.name);
-        self.action(args, command, env).await?;
-        drop(writing);
-        let Some(trace) = ACTIVE.with(|s| s.trace.take()) else {
-            return Ok(None);
-        };
-        let result = if let Some(entry) = pending {
-            entry.save(trace).await.map_err(cache_error)?
-        } else {
-            Some(Snapshot::from_trace(fingerprint, trace))
-        };
-        Ok(result.map(|s| invocation.finish(target, s)))
-    }
-
-    async fn dependencies(
-        lua: &Lua,
-        depends: Vec<PreparedTask>,
-        locked: bool,
-    ) -> Result<Option<Vec<Call>>, RunError> {
-        let futures = depends
-            .into_iter()
-            .map(|task| Box::pin(task.execute(lua.clone())));
-        let calls = if locked {
-            // Siblings under the same Lua lock can themselves call each other.
-            let mut calls = Vec::new();
-            for future in futures {
-                calls.push(future.await?);
-            }
-            calls
-        } else {
-            futures::future::try_join_all(futures).await?
-        };
-        Ok(calls.into_iter().collect())
-    }
-
-    async fn action(
-        self: &Arc<Self>,
-        args: ResolvedArgs,
-        command: Option<String>,
-        env: EnvironmentAdditions,
-    ) -> Result<(), RunError> {
-        match &self.run {
-            TaskAction::None => Ok(()),
-            TaskAction::Alias(_) => unreachable!("aliases are resolved before execution"),
-            TaskAction::Function(function) => {
-                // call_async owns the Lua coroutine and cancels pending callbacks
-                // (including sh) when watch mode drops the invocation.
-                let vars = args.merge(env.variables());
-                let action = function.call_async::<()>(vars);
-                CURRENT
-                    .scope(self.clone(), dotenv::CURRENT.scope(env, action))
-                    .await
-                    .map_err(|error| RunError::Lua {
-                        task: self.name.clone(),
-                        error,
-                    })
-            }
-            TaskAction::Shell(original_cmd) => {
-                self.run_shell(env.display(original_cmd), &command.unwrap(), &env)
-                    .await
-            }
-        }
-    }
-
-    async fn run_shell(
-        &self,
-        original_cmd: &str,
-        cmd: &str,
-        env: &EnvironmentAdditions,
-    ) -> Result<(), RunError> {
-        if !self.quiet {
-            println!("$ {original_cmd}");
         }
 
-        let code = shell::run_cmd(cmd, &self.working_dir, env)
-            .await
-            .map_err(|error| RunError::Shell {
-                task: self.name.clone(),
-                error,
-                command: original_cmd.to_owned(),
-            })?;
-
-        if watch::restart_on_exit(self, code) {
-            return Err(RunError::Restart(code));
+        // Read the caller's table without taking ownership of its fields.
+        for pair in table.pairs::<String, Value>() {
+            let (key, value) = pair?;
+            apply(&key, value)?;
         }
-        if code != 0 {
-            return Err(RunError::ExitCode {
-                task: self.name.clone(),
-                code,
-                command: original_cmd.to_owned(),
-            });
+
+        if task.cache.is_some() && matches!(task.run, TaskAction::None) {
+            return Err(Error::external(format!(
+                "task `{}`: cache requires a shell command or Lua function",
+                task.name
+            )));
+        }
+
+        Ok(task)
+    }
+
+    fn set_field(&mut self, lua: &Lua, key: &str, value: Value) -> mlua::Result<()> {
+        match key {
+            "run" => self.run = TaskAction::parse(value)?,
+            "aliases" => self.aliases = parse_aliases(value)?,
+            "args" => self.args = Some(Argument::parse_list(lua, value)?),
+            "depends" => self.depends = lua.from_value(value)?,
+            "description" => {
+                let text: String = lua.from_value(value)?;
+                self.description = normalize_description(&text);
+            }
+            "private" => self.private = lua.from_value(value)?,
+            "quiet" => self.quiet = lua.from_value(value)?,
+            "working_dir" => self.working_dir.push(LuaPath::from_lua(value, lua)?.0),
+            "dotenv" => self.dotenv = Selection::from_lua(value, lua)?,
+            "watch" => self.watch = watch::Config::from_lua(value, lua)?,
+            "cache" => self.cache = Some(Config::from_lua(value, lua)?),
+            _ => return Err(Error::external("unknown task field")),
         }
 
         Ok(())
     }
 }
 
-// Keep the names read by substitution so a dynamic child can be checked
-// against the environment without saving its argument values.
-struct Variables<'a> {
-    args: &'a ResolvedArgs,
-    env: &'a EnvironmentAdditions,
-    names: RefCell<Vec<String>>,
-}
-
-impl<'a> subst::VariableMap<'a> for Variables<'_> {
-    type Value = String;
-
-    fn get(&'a self, key: &str) -> Option<Self::Value> {
-        if let Some(value) = self.args.get(key) {
-            return value.clone();
-        }
-        self.names.borrow_mut().push(key.to_owned());
-        self.env.get(key)?.into_string().ok()
-    }
-}
-
 pub(crate) fn resolve_alias(task: Arc<Task>, tasks: &TaskMap) -> Result<Arc<Task>, RunError> {
-    let original_name = task.name.clone();
-    let mut visited = vec![task.name.clone()];
+    let mut visited = Vec::new();
     let mut current = task;
 
     while let TaskAction::Alias(target) = &current.run {
+        visited.push(current.name.clone());
         let next = tasks.get(target).ok_or_else(|| RunError::AliasNotFound {
             task: current.name.clone(),
             target: target.clone(),
@@ -577,12 +236,11 @@ pub(crate) fn resolve_alias(task: Arc<Task>, tasks: &TaskMap) -> Result<Arc<Task
         if visited.contains(&next.name) {
             visited.push(next.name.clone());
             return Err(RunError::AliasCycle {
-                task: original_name,
+                task: visited[0].clone(),
                 cycle: visited.join(" -> "),
             });
         }
 
-        visited.push(next.name.clone());
         current = next;
     }
 

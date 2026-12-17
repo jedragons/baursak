@@ -21,10 +21,6 @@ struct Shell {
     path: PathBuf,
 }
 
-pub async fn run_cmd(cmd: &str, cwd: &Path, env: &EnvironmentAdditions) -> Result<i32, io::Error> {
-    do_run(shell_command(cmd, env), cwd).await
-}
-
 fn detected_shell() -> &'static Shell {
     static SHELL: OnceLock<Shell> = OnceLock::new();
     SHELL.get_or_init(|| find_shell().expect("BUG: No shell available"))
@@ -67,7 +63,8 @@ pub fn shell_command(cmd: &str, env: &EnvironmentAdditions) -> Command {
     command
 }
 
-async fn do_run(mut command: Command, cwd: &Path) -> Result<i32, io::Error> {
+pub async fn run_cmd(cmd: &str, cwd: &Path, env: &EnvironmentAdditions) -> io::Result<i32> {
+    let mut command = shell_command(cmd, env);
     command.current_dir(cwd);
     let result = crate::watch::process::spawn(command)?.wait().await?;
 
@@ -82,13 +79,13 @@ async fn do_run(mut command: Command, cwd: &Path) -> Result<i32, io::Error> {
 }
 
 fn find_shell() -> Option<Shell> {
-    let from_env = ["SHELL", "BAURSAK_SHELL"]
+    if let Some(shell) = ["SHELL", "BAURSAK_SHELL"]
         .into_iter()
         .filter_map(std::env::var_os)
         .filter(|value| !value.is_empty())
-        .find_map(|value| resolve_shell(Path::new(&value)));
-    if from_env.is_some() {
-        return from_env;
+        .find_map(|value| resolve_shell(Path::new(&value)))
+    {
+        return Some(shell);
     }
 
     #[cfg(unix)]
@@ -131,11 +128,9 @@ fn find_unix_shell() -> Option<Shell> {
             std::fs::read_to_string("/etc/shells")
                 .ok()?
                 .lines()
-                .find_map(|line| {
-                    let line = line.trim();
-                    (!line.is_empty() && !line.starts_with('#'))
-                        .then(|| resolve_shell(Path::new(line)))?
-                })
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                .find_map(|line| resolve_shell(Path::new(line)))
         });
     #[cfg(target_os = "macos")]
     let shell = shell.or_else(macos_user_shell);

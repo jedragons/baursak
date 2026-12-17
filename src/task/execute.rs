@@ -1,0 +1,300 @@
+use std::{cell::RefCell, sync::Arc};
+
+use super::{CURRENT, ResolvedArgs, Task, TaskAction, TaskArgs, TaskMap, resolve_alias};
+use crate::{
+    cache::{self, ACTIVE, Call, Invocation, Lookup, Scope, Snapshot, Trace},
+    dotenv::{self, EnvironmentAdditions},
+    errors::RunError,
+    shell,
+    taskfile::Taskfile,
+    watch,
+};
+
+// Resolve the full declared dependency tree before starting any sibling.
+struct PreparedTask {
+    task: Arc<Task>,
+    target: String,
+    args: ResolvedArgs,
+    depends: Vec<PreparedTask>,
+}
+
+impl PreparedTask {
+    fn new(
+        task: Arc<Task>,
+        tasks: &TaskMap,
+        args: TaskArgs,
+        target: String,
+        stack: &mut Vec<String>,
+    ) -> Result<Self, RunError> {
+        let task = resolve_alias(task, tasks)?;
+        if stack.contains(&task.name) {
+            stack.push(task.name.clone());
+            return Err(RunError::DependencyCycle(stack.join(" -> ")));
+        }
+
+        let args = args.resolve(&task)?;
+        stack.push(task.name.clone());
+        let mut depends = Vec::new();
+        for name in &task.depends {
+            let child = tasks
+                .get(name)
+                .ok_or_else(|| RunError::DependencyNotFound {
+                    task: task.name.clone(),
+                    search: name.clone(),
+                })?;
+            depends.push(Self::new(
+                child,
+                tasks,
+                TaskArgs::default(),
+                name.clone(),
+                stack,
+            )?);
+        }
+        stack.pop();
+
+        Ok(Self {
+            task,
+            target,
+            args,
+            depends,
+        })
+    }
+
+    fn watch(&self, file: &Taskfile, stack: &mut Vec<String>) {
+        watch::task(file, &self.task, stack);
+        stack.push(self.task.name.clone());
+        for dependency in &self.depends {
+            dependency.watch(file, stack);
+        }
+        stack.pop();
+    }
+
+    async fn execute(self, file: &Arc<Taskfile>) -> Result<Option<Call>, RunError> {
+        let scope = Scope::for_task(&self.task);
+        ACTIVE.scope(scope, self.run_scoped(file)).await
+    }
+
+    async fn run_scoped(self, file: &Arc<Taskfile>) -> Result<Option<Call>, RunError> {
+        let Self {
+            task,
+            args,
+            depends,
+            target,
+        } = self;
+
+        let (locked, tracked) = ACTIVE.with(|s| (s.locked.get(), s.trace.borrow().is_some()));
+        let depends = Self::dependencies(file, depends, locked).await?;
+
+        let env =
+            EnvironmentAdditions::load(file, &task.dotenv).map_err(|error| RunError::Dotenv {
+                task: task.name.clone(),
+                error,
+            })?;
+
+        let variables = Variables {
+            args: &args,
+            env: &env,
+            names: RefCell::default(),
+        };
+        let command = if let TaskAction::Shell(cmd) = &task.run {
+            Some(subst::substitute(cmd, &variables).map_err(|error| {
+                RunError::SubstitutionError {
+                    task: task.name.clone(),
+                    error,
+                    command: env.display(cmd).to_owned(),
+                }
+            })?)
+        } else {
+            None
+        };
+
+        if !tracked {
+            task.action(args, command, env).await?;
+            return Ok(None);
+        }
+
+        let cache_error = |error| RunError::Cache {
+            task: task.name.clone(),
+            error,
+        };
+
+        let _guard =
+            if !locked && task.cache.is_some() && matches!(task.run, TaskAction::Function(_)) {
+                ACTIVE.with(|s| s.locked.set(true));
+                Some(cache::lua_lock(file).await.map_err(cache_error)?)
+            } else {
+                None
+            };
+
+        let invocation =
+            Invocation::new(&args, variables.names.into_inner()).map_err(cache_error)?;
+        let fingerprint = invocation.fingerprint(file, &task, &env);
+        let reusable = fingerprint.is_some() && depends.is_some();
+        let fingerprint = fingerprint.unwrap_or_default();
+        let mut trace = Trace::new(depends.unwrap_or_default());
+
+        let mut pending = None;
+        if let Some(config) = &task.cache {
+            let snapshot = Snapshot::from_trace(fingerprint.clone(), trace);
+            let force = !reusable || watch::forced(&task.name);
+            let lookup = config
+                .lookup(file, &task, snapshot, force)
+                .await
+                .map_err(cache_error)?;
+
+            match lookup {
+                Lookup::Hit(hit) => {
+                    if watch::active() {
+                        hit.watch(file, &mut Scope::stack());
+                    }
+
+                    println!("[cached] {}", task.name);
+                    return Ok(Some(invocation.finish(target, hit)));
+                }
+                Lookup::Miss(mut entry) => {
+                    trace = entry.take_trace();
+                    pending = Some(entry);
+                }
+            }
+        }
+
+        ACTIVE.with(|s| *s.trace.borrow_mut() = reusable.then_some(trace));
+        {
+            let _writing = watch::writing(&task.name);
+            task.action(args, command, env).await?;
+        }
+
+        let Some(trace) = ACTIVE.with(|s| s.trace.take()) else {
+            return Ok(None);
+        };
+
+        let result = if let Some(entry) = pending {
+            entry.save(trace).await.map_err(cache_error)?
+        } else {
+            Some(Snapshot::from_trace(fingerprint, trace))
+        };
+        Ok(result.map(|s| invocation.finish(target, s)))
+    }
+
+    async fn dependencies(
+        file: &Arc<Taskfile>,
+        depends: Vec<PreparedTask>,
+        locked: bool,
+    ) -> Result<Option<Vec<Call>>, RunError> {
+        let futures = depends.into_iter().map(|task| Box::pin(task.execute(file)));
+
+        let calls = if locked {
+            // Siblings under the same Lua lock can themselves call each other.
+            let mut calls = Vec::new();
+            for future in futures {
+                calls.push(future.await?);
+            }
+            calls
+        } else {
+            futures::future::try_join_all(futures).await?
+        };
+
+        Ok(calls.into_iter().collect())
+    }
+}
+
+impl Task {
+    pub(crate) async fn execute(
+        self: Arc<Self>,
+        file: &Arc<Taskfile>,
+        args: TaskArgs,
+        target: String,
+    ) -> Result<Option<Call>, RunError> {
+        let mut stack = Scope::stack();
+        let prepared = PreparedTask::new(self, &file.tasks, args, target, &mut stack)?;
+
+        if watch::active() {
+            prepared.watch(file, &mut stack);
+        }
+
+        prepared.execute(file).await
+    }
+
+    async fn action(
+        self: &Arc<Self>,
+        args: ResolvedArgs,
+        command: Option<String>,
+        env: EnvironmentAdditions,
+    ) -> Result<(), RunError> {
+        match &self.run {
+            TaskAction::None => Ok(()),
+            TaskAction::Alias(_) => unreachable!("aliases are resolved before execution"),
+            TaskAction::Function(function) => {
+                // call_async owns the Lua coroutine and cancels pending callbacks
+                // (including sh) when watch mode drops the invocation.
+                let vars = args.merge(env.variables());
+                let action = function.call_async::<()>(vars);
+                CURRENT
+                    .scope(self.clone(), dotenv::CURRENT.scope(env, action))
+                    .await
+                    .map_err(|error| RunError::Lua {
+                        task: self.name.clone(),
+                        error,
+                    })
+            }
+            TaskAction::Shell(original_cmd) => {
+                self.run_shell(env.display(original_cmd), &command.unwrap(), &env)
+                    .await
+            }
+        }
+    }
+
+    async fn run_shell(
+        &self,
+        original_cmd: &str,
+        cmd: &str,
+        env: &EnvironmentAdditions,
+    ) -> Result<(), RunError> {
+        if !self.quiet {
+            println!("$ {original_cmd}");
+        }
+
+        let code = shell::run_cmd(cmd, &self.working_dir, env)
+            .await
+            .map_err(|error| RunError::Shell {
+                task: self.name.clone(),
+                error,
+                command: original_cmd.to_owned(),
+            })?;
+
+        if watch::restart_on_exit(self, code) {
+            return Err(RunError::Restart(code));
+        }
+
+        if code != 0 {
+            return Err(RunError::ExitCode {
+                task: self.name.clone(),
+                code,
+                command: original_cmd.to_owned(),
+            });
+        }
+
+        Ok(())
+    }
+}
+
+// Keep the names read by substitution so a dynamic child can be checked
+// against the environment without saving its argument values.
+struct Variables<'a> {
+    args: &'a ResolvedArgs,
+    env: &'a EnvironmentAdditions,
+    names: RefCell<Vec<String>>,
+}
+
+impl<'a> subst::VariableMap<'a> for Variables<'_> {
+    type Value = String;
+
+    fn get(&'a self, key: &str) -> Option<Self::Value> {
+        if let Some(value) = self.args.get(key) {
+            return value.clone();
+        }
+
+        self.names.borrow_mut().push(key.to_owned());
+        self.env.get(key)?.into_string().ok()
+    }
+}

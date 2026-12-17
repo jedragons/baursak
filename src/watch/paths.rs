@@ -41,6 +41,7 @@ struct Globs {
 impl Globs {
     fn new(paths: &mut Paths, cwd: &Path, patterns: &[String]) -> io::Result<Self> {
         let patterns = Patterns::new(patterns)?;
+
         for root in patterns.roots() {
             let path = cwd.join(root);
             if path.is_dir() {
@@ -48,6 +49,7 @@ impl Globs {
             } else if !path.exists() {
                 paths.missing.insert(path.clone());
             }
+
             // Watch the parent as well, including when a root doesn't exist yet.
             if path != cwd
                 && let Some(parent) = path.parent()
@@ -55,18 +57,16 @@ impl Globs {
                 paths.directory(parent, RecursiveMode::NonRecursive)?;
             }
         }
+
         let files = patterns.scan(cwd)?.files;
         Ok(Self { patterns, files })
     }
 
     fn changed(&self, cwd: &Path, paths: &Paths) -> io::Result<bool> {
         let current = self.patterns.scan(cwd)?.files;
-        for path in current.changed_paths(&self.files) {
-            if !paths.generated(&cwd.join(path), current.stamp(path)) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        Ok(current
+            .changed_paths(&self.files)
+            .any(|path| !paths.generated(&cwd.join(path), current.stamp(path))))
     }
 }
 
@@ -81,10 +81,12 @@ impl Paths {
                 Err(error) => eprintln!("watch error: {error}"),
                 _ => {}
             }
+
             // One outstanding wakeup is enough regardless of the size of the burst.
             let _ = tx.try_send(());
         })
         .map_err(io::Error::other)?;
+
         Ok(Self {
             watcher,
             directories: HashMap::new(),
@@ -102,12 +104,14 @@ impl Paths {
                 .ok_or_else(|| io::Error::other("missing watch root"))?;
             mode = RecursiveMode::Recursive;
         }
+
         if self.directories.iter().any(|(root, registered)| {
             (*registered == RecursiveMode::Recursive && dir.starts_with(root))
                 || (dir == root && *registered == mode)
         }) {
             return Ok(());
         }
+
         self.watcher.watch(dir, mode).map_err(io::Error::other)?;
         self.directories.insert(dir.to_owned(), mode);
         Ok(())
@@ -115,12 +119,16 @@ impl Paths {
 
     pub fn file(&mut self, path: &Path) -> io::Result<()> {
         let path = std::path::absolute(path)?;
-        if !self.files.contains_key(&path) {
-            if let Some(parent) = path.parent() {
-                self.directory(parent, RecursiveMode::NonRecursive)?;
-            }
-            self.files.insert(path.clone(), Stamp::read(&path).ok());
+        if self.files.contains_key(&path) {
+            return Ok(());
         }
+
+        if let Some(parent) = path.parent() {
+            self.directory(parent, RecursiveMode::NonRecursive)?;
+        }
+
+        let stamp = Stamp::read(&path).ok();
+        self.files.insert(path, stamp);
         Ok(())
     }
 
@@ -140,6 +148,7 @@ impl Paths {
             outputs: Globs::new(self, cwd, config.map_or(&[], |c| c.outputs.as_slice()))?,
             writers: 0,
         };
+
         self.tasks.insert(task.name.clone(), paths);
         Ok(())
     }
@@ -153,6 +162,7 @@ impl Paths {
     pub fn finish_write(&mut self, name: &str) -> io::Result<()> {
         if let Some(task) = self.tasks.get_mut(name) {
             task.writers -= 1;
+
             // Events for our own outputs can arrive after the process has exited.
             task.outputs.files = task.outputs.patterns.scan(&task.cwd)?.files;
         }
@@ -166,6 +176,7 @@ impl Paths {
             let Ok(relative) = path.strip_prefix(&task.cwd) else {
                 return false;
             };
+
             task.outputs.patterns.matches_path(relative)
                 && (task.writers > 0 || task.outputs.files.stamp(relative) == stamp)
         })
@@ -179,6 +190,7 @@ impl Paths {
                 self.missing.insert(root);
             }
         }
+
         let mut changes = Changes::default();
         for (path, previous) in &mut self.files {
             let current = Stamp::read(path).ok();
@@ -187,6 +199,7 @@ impl Paths {
                 changes.pending = true;
             }
         }
+
         for (name, task) in &self.tasks {
             if task.explicit.changed(&task.cwd, self)? {
                 changes.pending = true;
@@ -194,11 +207,13 @@ impl Paths {
                 // Cached ancestors must enter their Lua actions to reach run().
                 changes.force.extend(task.parents.iter().cloned());
             }
+
             changes.pending |= task.inputs.changed(&task.cwd, self)?;
             if task.writers == 0 {
                 changes.pending |= task.outputs.changed(&task.cwd, self)?;
             }
         }
+
         Ok(changes)
     }
 }

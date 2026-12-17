@@ -17,6 +17,7 @@ pub(super) fn copy(lua: &Lua, (src, dst, opts): (LuaPath, LuaPath, Option<Table>
     let src = src.absolute(lua);
     let dst = dst.absolute(lua);
     let meta = at(&src, fs::symlink_metadata(&src))?;
+
     if !meta.is_dir() {
         return copy_entry(&src, &dst, meta.file_type());
     }
@@ -35,6 +36,7 @@ pub(super) fn copy(lua: &Lua, (src, dst, opts): (LuaPath, LuaPath, Option<Table>
     if parent.starts_with(source) {
         return Err(Error::runtime("cannot copy a directory into itself"));
     }
+
     for entry in WalkDir::new(&src).follow_root_links(false) {
         let entry = entry.map_err(Error::external)?;
         let relative = entry.path().strip_prefix(&src).map_err(Error::external)?;
@@ -55,6 +57,7 @@ fn copy_entry(src: &Path, dst: &Path, kind: fs::FileType) -> Result<()> {
             src.display()
         )));
     }
+
     match fs::symlink_metadata(dst) {
         Ok(meta) => {
             if !(meta.is_dir() && kind.is_dir() || meta.is_file() && kind.is_file()) {
@@ -63,6 +66,7 @@ fn copy_entry(src: &Path, dst: &Path, kind: fs::FileType) -> Result<()> {
                     dst.display()
                 )));
             }
+
             // std::fs::copy truncates the source when both names refer to the same file.
             if at(dst, same_file::is_same_file(src, dst))? {
                 return Err(Error::runtime("source and destination are the same"));
@@ -74,6 +78,7 @@ fn copy_entry(src: &Path, dst: &Path, kind: fs::FileType) -> Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return at(dst, Err(e)),
     }
+
     if kind.is_dir() {
         at(dst, fs::create_dir(dst))
     } else {

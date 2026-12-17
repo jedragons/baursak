@@ -189,3 +189,28 @@ end)
     std::thread::sleep(std::time::Duration::from_secs(2));
     assert!(!dir.path().join("marker").exists());
 }
+
+#[test]
+fn popen_reads_lua_formats_and_validates_writes_before_sending_bytes() {
+    let dir = TempDir::new("popen");
+    invoke(
+        &dir,
+        r#"
+task("test", function()
+    local input = assert(io.popen([[printf ' -2.5e1 0x10tail\nline\nabc']]))
+    local decimal, hex, rest = input:read("n", "*n", "l")
+    assert(decimal == -25 and hex == 16 and rest == "tail")
+    assert(input:read("L") == "line\n")
+    assert(input:read(0) == "" and input:read(2) == "ab")
+    assert(input:read("a") == "c" and input:read() == nil)
+    assert(input:close())
+
+    local output = assert(io.popen("PATH=/usr/bin:$PATH; cat > result", "w"))
+    assert(not pcall(output.write, output, "unexpected", false))
+    assert(output:write("answer=", 42) == output)
+    assert(io.close(output))
+    assert(fs.read("result") == "answer=42")
+end)
+"#,
+    );
+}

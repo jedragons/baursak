@@ -1,7 +1,7 @@
-use mlua::{FromLua, Lua, Value};
+use mlua::{Error, FromLua, Lua, LuaSerdeExt, Table, Value};
 use serde::Deserialize;
 
-use crate::cache::files::Patterns;
+use crate::{builtins::fs::LuaPath, cache::files::Patterns};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
@@ -19,8 +19,7 @@ impl Restart {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub struct Config {
     pub patterns: Vec<String>,
     pub force_restart: bool,
@@ -39,38 +38,26 @@ impl Default for Config {
 
 impl FromLua for Config {
     fn from_lua(value: Value, lua: &Lua) -> mlua::Result<Self> {
-        use mlua::LuaSerdeExt;
+        let table = Table::from_lua(value, lua)?;
+        let mut config = Self::default();
 
-        let table = match value {
-            Value::Nil => return Ok(Self::default()),
-            Value::Table(table) => table,
-            _ => return Err(mlua::Error::runtime("expected glob list or options table")),
-        };
-        let patterns = if table.raw_len() == 0 {
-            table.raw_get::<Option<mlua::Table>>("patterns")?
+        if table.raw_len() > 0 {
+            config.patterns = LuaPath::glob_list(table)?;
         } else {
-            Some(table.clone())
-        };
-        if let Some(list) = patterns {
-            let len = list.raw_len();
-            list.for_each(|key: Value, value: Value| {
-                if !matches!(key, Value::Integer(i) if i > 0 && i <= len as i64)
-                    || !matches!(value, Value::String(_))
-                {
-                    return Err(mlua::Error::runtime("expected a list of glob strings"));
+            for pair in table.pairs::<String, Value>() {
+                let (key, value) = pair?;
+                match key.as_str() {
+                    "patterns" => {
+                        config.patterns = LuaPath::glob_list(Table::from_lua(value, lua)?)?
+                    }
+                    "force_restart" => config.force_restart = lua.from_value(value)?,
+                    "restart_on_exit" => config.restart_on_exit = lua.from_value(value)?,
+                    _ => return Err(Error::runtime(format!("unknown watch field `{key}`"))),
                 }
-                Ok(())
-            })?;
-        }
-        let config = if table.raw_len() == 0 {
-            lua.from_value(Value::Table(table))?
-        } else {
-            Self {
-                patterns: lua.from_value(Value::Table(table))?,
-                ..Self::default()
             }
-        };
-        Patterns::new(&config.patterns).map_err(mlua::Error::external)?;
+        }
+
+        Patterns::new(&config.patterns).map_err(Error::external)?;
         Ok(config)
     }
 }

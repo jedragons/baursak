@@ -63,6 +63,7 @@ pub fn task(file: &Taskfile, task: &Task, parents: &[String]) {
             session.root = Some(task.name.clone());
             session.force_restart = task.watch.force_restart;
         }
+
         if let Some((path, _)) = task.dotenv.path(file) {
             session.paths.file(&path)?;
         }
@@ -97,10 +98,7 @@ impl Drop for Writing<'_> {
 }
 
 async fn execute(cli: &Cli) -> Result<(), BaursakError> {
-    let workspace = match &cli.file {
-        Some(file) => Workspace::load_from_file(file, cli.rerun).await?,
-        None => Workspace::load(cli.rerun).await?,
-    };
+    let workspace = Workspace::load(cli.file.as_deref(), cli.rerun).await?;
     workspace.run(cli.task.as_deref(), &cli.args).await?;
     Ok(())
 }
@@ -108,12 +106,14 @@ async fn execute(cli: &Cli) -> Result<(), BaursakError> {
 async fn next_change(events: &mut mpsc::Receiver<()>) -> io::Result<Changes> {
     loop {
         events.recv().await;
+
         // Wait for a quiet interval, bounded so continuous writes cannot starve the task.
         for _ in 0..5 {
             if tokio::time::timeout(DEBOUNCE, events.recv()).await.is_err() {
                 break;
             }
         }
+
         let changes = SESSION.with(|s| s.borrow_mut().paths.changes())?;
         if changes.pending {
             return Ok(changes);
@@ -162,6 +162,7 @@ async fn run_once(cli: &Cli, mut events: mpsc::Receiver<()>) -> io::Result<HashS
         }
         Ok(()) => {}
     }
+
     if queued.pending {
         // Include edits made while waiting for the previous command to exit.
         queued
@@ -169,6 +170,7 @@ async fn run_once(cli: &Cli, mut events: mpsc::Receiver<()>) -> io::Result<HashS
             .extend(SESSION.with(|s| s.borrow_mut().paths.changes())?.force);
         return Ok(queued.force);
     }
+
     eprintln!("Watching for changes...");
     Ok(change.await?.force)
 }
@@ -176,6 +178,7 @@ async fn run_once(cli: &Cli, mut events: mpsc::Receiver<()>) -> io::Result<HashS
 pub async fn run(cli: &Cli) -> Result<(), BaursakError> {
     let watch_error = |error| BaursakError::io(error, "watch");
     let mut forced = HashSet::new();
+
     loop {
         let (tx, rx) = mpsc::channel(1);
         let (errors, mut failures) = mpsc::channel(1);
@@ -188,12 +191,14 @@ pub async fn run(cli: &Cli) -> Result<(), BaursakError> {
             errors,
             children: cleanup.clone(),
         };
+
         let next = tokio::select! {
             biased;
             signal = tokio::signal::ctrl_c() => signal.map(|_| None),
             Some(error) = failures.recv() => Err(error),
             result = SESSION.scope(RefCell::new(session), run_once(cli, rx)) => result.map(Some),
         };
+
         cleanup.wait().await.map_err(watch_error)?;
         let Some(changes) = next.map_err(watch_error)? else {
             return Ok(());

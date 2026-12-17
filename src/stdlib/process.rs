@@ -13,7 +13,7 @@ use mlua::{
 };
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
-    process::{ChildStdin, ChildStdout},
+    process::{ChildStdin, ChildStdout, Command},
     sync::Mutex,
 };
 
@@ -59,13 +59,20 @@ pub fn wrap(lua: &Lua, globals: &Table) -> Result<()> {
     Ok(())
 }
 
+fn shell_command(lua: &Lua, cmd: &LuaString) -> Result<Command> {
+    let cmd = cmd.to_str()?;
+    let env = EnvironmentAdditions::current(lua)?;
+    let mut command = shell::shell_command(&cmd, &env);
+    command.current_dir(Taskfile::get(lua).working_dir());
+    Ok(command)
+}
+
 async fn execute(lua: Lua, cmd: Option<LuaString>) -> Result<MultiValue> {
     let Some(cmd) = cmd else {
         return true.into_lua_multi(&lua);
     };
-    let cwd = Taskfile::get(&lua).working_dir();
-    let mut command = shell::shell_command(&cmd.to_str()?, &EnvironmentAdditions::current(&lua)?);
-    command.current_dir(cwd);
+
+    let command = shell_command(&lua, &cmd)?;
     let mut child = match process::spawn(command) {
         Ok(child) => child,
         Err(e) => return io_error(&lua, e),
@@ -77,7 +84,6 @@ async fn execute(lua: Lua, cmd: Option<LuaString>) -> Result<MultiValue> {
 }
 
 async fn popen(lua: Lua, (prog, mode): (LuaString, Option<LuaString>)) -> Result<MultiValue> {
-    let cwd = Taskfile::get(&lua).working_dir();
     let readable = match mode.as_ref().map(|m| m.as_bytes()).as_deref() {
         None | Some(b"r") => true,
         Some(b"w") => false,
@@ -88,8 +94,7 @@ async fn popen(lua: Lua, (prog, mode): (LuaString, Option<LuaString>)) -> Result
         }
     };
 
-    let mut command = shell::shell_command(&prog.to_str()?, &EnvironmentAdditions::current(&lua)?);
-    command.current_dir(cwd);
+    let mut command = shell_command(&lua, &prog)?;
     if readable {
         command.stdout(Stdio::piped());
     } else {
@@ -188,13 +193,13 @@ impl UserData for ProcessFile {
         methods.add_async_method("read", |lua, this, formats: MultiValue| async move {
             this.ensure_open()?;
             let mut pipe = this.pipe.lock().await;
-            read_formats(&lua, &mut pipe, formats.into_iter().collect()).await
+            read_formats(&lua, &mut pipe, formats).await
         });
 
         methods.add_method("lines", |lua, this, formats: MultiValue| {
             this.ensure_open()?;
             let file = this.clone();
-            let formats: Vec<Value> = formats.into_iter().collect();
+
             lua.create_async_function(move |lua, ()| {
                 let file = file.clone();
                 let formats = formats.clone();
@@ -202,8 +207,10 @@ impl UserData for ProcessFile {
                     if file.is_closed() {
                         return Err(mlua::Error::runtime("file is already closed"));
                     }
+
                     let mut pipe = file.pipe.lock().await;
                     let results = read_formats(&lua, &mut pipe, formats).await?;
+
                     if results.front().is_none_or(Value::is_nil) {
                         if let Some(Value::String(msg)) = results.get(1) {
                             return Err(mlua::Error::runtime(msg.to_string_lossy()));
@@ -221,22 +228,17 @@ impl UserData for ProcessFile {
                 let file = this.borrow::<ProcessFile>()?.clone();
                 file.ensure_open()?;
 
+                // Validate every argument before writing any bytes to the child.
                 let mut chunks = Vec::with_capacity(args.len());
                 for (i, arg) in args.into_iter().enumerate() {
-                    match &arg {
-                        Value::String(s) => chunks.push(s.as_bytes().to_vec()),
-                        Value::Integer(_) | Value::Number(_) => {
-                            let s = lua.coerce_string(arg)?.expect("numbers coerce to strings");
-                            chunks.push(s.as_bytes().to_vec());
-                        }
-                        other => {
-                            return Err(mlua::Error::runtime(format!(
-                                "bad argument #{} to 'write' (string expected, got {})",
-                                i + 1,
-                                other.type_name()
-                            )));
-                        }
-                    }
+                    let kind = arg.type_name();
+                    let chunk = lua.coerce_string(arg)?.ok_or_else(|| {
+                        mlua::Error::runtime(format!(
+                            "bad argument #{} to 'write' (string expected, got {kind})",
+                            i + 1
+                        ))
+                    })?;
+                    chunks.push(chunk.as_bytes().to_vec());
                 }
 
                 let mut pipe = file.pipe.lock().await;
@@ -340,7 +342,7 @@ fn parse_format(format: &Value, index: usize) -> Result<ReadFormat> {
     }
 }
 
-async fn read_formats(lua: &Lua, pipe: &mut Pipe, formats: Vec<Value>) -> Result<MultiValue> {
+async fn read_formats(lua: &Lua, pipe: &mut Pipe, formats: MultiValue) -> Result<MultiValue> {
     let Some(reader) = pipe.reader.as_mut() else {
         return bad_file_descriptor(lua);
     };
@@ -359,28 +361,21 @@ async fn read_formats(lua: &Lua, pipe: &mut Pipe, formats: Vec<Value>) -> Result
 
     let mut results = MultiValue::new();
     for format in parsed {
-        let value = match format {
-            ReadFormat::Number => match read_numeral(reader).await {
-                Ok(Some(buf)) => {
-                    let tonumber: Function = lua.named_registry_value(TONUMBER_KEY)?;
-                    tonumber.call::<Value>(lua.create_string(&buf)?)?
-                }
-                Ok(None) => Value::Nil,
-                Err(e) => return io_error(lua, e),
-            },
-            format => {
-                let bytes = match format {
-                    ReadFormat::Line { keep_newline } => read_line(reader, keep_newline).await,
-                    ReadFormat::All => read_all(reader).await.map(Some),
-                    ReadFormat::Count(n) => read_count(reader, n).await,
-                    ReadFormat::Number => unreachable!(),
-                };
-                match bytes {
-                    Ok(Some(buf)) => Value::String(lua.create_string(&buf)?),
-                    Ok(None) => Value::Nil,
-                    Err(e) => return io_error(lua, e),
-                }
+        let bytes = match format {
+            ReadFormat::Number => read_numeral(reader).await,
+            ReadFormat::Line { keep_newline } => read_line(reader, keep_newline).await,
+            ReadFormat::All => read_all(reader).await.map(Some),
+            ReadFormat::Count(n) => read_count(reader, n).await,
+        };
+
+        let value = match bytes {
+            Err(e) => return io_error(lua, e),
+            Ok(None) => Value::Nil,
+            Ok(Some(buf)) if matches!(format, ReadFormat::Number) => {
+                let tonumber: Function = lua.named_registry_value(TONUMBER_KEY)?;
+                tonumber.call::<Value>(lua.create_string(&buf)?)?
             }
+            Ok(Some(buf)) => Value::String(lua.create_string(&buf)?),
         };
 
         let is_nil = value.is_nil();
@@ -436,19 +431,15 @@ async fn read_numeral(reader: &mut Reader) -> io::Result<Option<Vec<u8>>> {
     }
 
     numeral.accept(b"-+").await?;
-    let mut count = 0;
-    let mut hex = false;
-    if numeral.accept(b"00").await? {
-        if numeral.accept(b"xX").await? {
-            hex = true;
-        } else {
-            count = 1;
-        }
-    }
+
+    let leading_zero = numeral.accept(b"0").await?;
+    let hex = leading_zero && numeral.accept(b"xX").await?;
+    let mut count = usize::from(leading_zero && !hex);
     count += numeral.digits(hex).await?;
-    if numeral.accept(b"..").await? {
+    if numeral.accept(b".").await? {
         count += numeral.digits(hex).await?;
     }
+
     if count > 0 && numeral.accept(if hex { b"pP" } else { b"eE" }).await? {
         numeral.accept(b"-+").await?;
         numeral.digits(false).await?;
@@ -467,7 +458,7 @@ impl Numeral<'_> {
         Ok(self.reader.fill_buf().await?.first().copied())
     }
 
-    async fn accept(&mut self, set: &[u8; 2]) -> io::Result<bool> {
+    async fn accept(&mut self, set: &[u8]) -> io::Result<bool> {
         match self.peek().await? {
             Some(c) if set.contains(&c) && self.buf.len() < MAX_NUMERAL_LEN => {
                 self.buf.push(c);

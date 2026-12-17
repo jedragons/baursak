@@ -1,8 +1,7 @@
 use std::{
     collections::HashMap,
-    ops::Deref,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
 };
 
 use mlua::{Lua, StdLib, Table};
@@ -15,19 +14,8 @@ use crate::{
     task::{self, TaskMap},
 };
 
-#[derive(Debug, Clone)]
-pub struct Taskfile(Arc<TaskfileInner>);
-
-impl Deref for Taskfile {
-    type Target = TaskfileInner;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
 #[derive(Debug)]
-pub struct TaskfileInner {
+pub struct Taskfile {
     pub lua: Lua,
     pub path: PathBuf,
     pub dotenv: Mutex<Option<PathBuf>>,
@@ -45,7 +33,7 @@ impl Taskfile {
         directory: PathBuf,
         package_path: &str,
         rerun: bool,
-    ) -> Result<Self, WorkspaceError> {
+    ) -> Result<Arc<Self>, WorkspaceError> {
         crate::watch::file(&path);
         let contents = fs::read_to_string(&path)
             .await
@@ -58,7 +46,7 @@ impl Taskfile {
             Some(contents.lines().map(str::to_owned).collect()),
         );
 
-        let taskfile = Self(Arc::new(TaskfileInner {
+        let taskfile = Arc::new(Self {
             lua: Lua::new(),
             path,
             dotenv: Mutex::default(),
@@ -68,10 +56,9 @@ impl Taskfile {
             directory,
             tasks: TaskMap::default(),
             sources: Mutex::new(sources),
-        }));
+        });
 
-        init_lua(&taskfile.lua, taskfile.clone(), package_path)
-            .map_err(WorkspaceError::CreatingLuaEnvironment)?;
+        init_lua(&taskfile, package_path).map_err(WorkspaceError::CreatingLuaEnvironment)?;
 
         taskfile
             .lua
@@ -91,13 +78,13 @@ impl Taskfile {
             let contents = std::fs::read_to_string(path).ok()?;
             Some(contents.lines().map(str::to_owned).collect())
         });
+
         extract_doc_comment(lines.as_deref()?, line)
     }
 
-    pub fn get(lua: &Lua) -> Self {
-        lua.app_data_ref::<std::sync::Weak<TaskfileInner>>()
+    pub fn get(lua: &Lua) -> Arc<Self> {
+        lua.app_data_ref::<Weak<Self>>()
             .and_then(|weak| weak.upgrade())
-            .map(Self)
             .expect("App data should be in lua state")
     }
 
@@ -108,10 +95,13 @@ impl Taskfile {
     }
 }
 
-fn init_lua(lua: &Lua, taskfile: Taskfile, package_path: &str) -> Result<(), mlua::Error> {
+fn init_lua(taskfile: &Arc<Taskfile>, package_path: &str) -> mlua::Result<()> {
+    let lua = &taskfile.lua;
+
     // A watcher drops and reloads the workspace each pass. A strong reference
-    // here would keep every old Lua VM alive through TaskfileInner::lua.
-    lua.set_app_data(Arc::downgrade(&taskfile.0));
+    // here would keep every old Lua VM alive through Taskfile::lua.
+    lua.set_app_data(Arc::downgrade(taskfile));
+
     if crate::watch::active() {
         // Let the watcher poll for edits and Ctrl+C during CPU-bound Lua tasks.
         lua.set_global_hook(
@@ -119,6 +109,7 @@ fn init_lua(lua: &Lua, taskfile: Taskfile, package_path: &str) -> Result<(), mlu
             |_, _| Ok(mlua::VmState::Yield),
         )?;
     }
+
     lua.load_std_libs(StdLib::ALL_SAFE)?;
 
     if !package_path.is_empty() {
@@ -129,6 +120,7 @@ fn init_lua(lua: &Lua, taskfile: Taskfile, package_path: &str) -> Result<(), mlu
         } else {
             format!("{package_path};{current}")
         };
+
         package.set("path", combined)?;
     }
 
@@ -151,10 +143,8 @@ fn extract_doc_comment(lines: &[String], line: usize) -> Option<String> {
                 .strip_prefix("---")
                 .filter(|rest| !rest.starts_with('-'))
         })
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
         .map(str::trim)
-        .find(|l| !l.is_empty() && !l.starts_with('@'))
+        .filter(|l| !l.is_empty() && !l.starts_with('@'))
+        .last()
         .map(str::to_owned)
 }

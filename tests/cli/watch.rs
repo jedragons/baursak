@@ -166,8 +166,8 @@ fn watches_a_new_directory_under_the_task_working_dir() {
         "baursak.lua",
         r#"
 task("build", {
-    working_dir = "app",
-    watch = { patterns = { "src/**/*.lua" } },
+    working_dir = fs.path("app"),
+    watch = { patterns = { fs.path("src") / "**/*.lua" } },
     run = function()
         local log = assert(io.open("runs", "a"))
         log:write("x")

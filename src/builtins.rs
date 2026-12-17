@@ -6,6 +6,7 @@ use std::env;
 use mlua::{Lua, Result, Table, Value, Variadic};
 
 use crate::{
+    cache::Scope,
     dotenv,
     task::{Task, TaskArgs},
     taskfile::Taskfile,
@@ -51,27 +52,29 @@ fn alias(lua: &Lua, (name, target): (String, String)) -> Result<()> {
 }
 
 async fn run(lua: Lua, (name, args): (String, Value)) -> Result<()> {
-    let tasks = Taskfile::get(&lua).tasks.clone();
+    let file = Taskfile::get(&lua);
+    let result = async {
+        let task = file.tasks.get(&name).ok_or_else(|| {
+            mlua::Error::external(format!("task `{name}` does not exist in current context"))
+        })?;
+        let args = TaskArgs::from_lua(args)
+            .map_err(|error| mlua::Error::external(format!("task `{name}`: {error}")))?;
 
-    let Some(task) = tasks.get(&name) else {
-        crate::cache::Scope::record(None);
-        return Err(mlua::Error::external(format!(
-            "task `{name}` does not exist in current context"
-        )));
-    };
-    let args = TaskArgs::from_lua(args).map_err(|error| {
-        crate::cache::Scope::record(None);
-        mlua::Error::external(format!("task `{name}`: {error}"))
-    })?;
-    let result = task.execute(lua, tasks, args, name).await;
+        task.execute(&file, args, name)
+            .await
+            .map_err(mlua::Error::external)
+    }
+    .await;
+
+    // Even a failed call caught by pcall makes the caller unsafe to cache.
     match result {
         Ok(call) => {
-            crate::cache::Scope::record(call);
+            Scope::record(call);
             Ok(())
         }
         Err(error) => {
-            crate::cache::Scope::record(None);
-            Err(mlua::Error::external(error))
+            Scope::record(None);
+            Err(error)
         }
     }
 }

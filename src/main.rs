@@ -36,10 +36,8 @@ struct Cli {
     #[arg(short, long, conflicts_with_all = ["list", "dump", "definitions"])]
     watch: bool,
 
-    #[arg()]
     task: Option<String>,
 
-    #[arg()]
     args: Vec<String>,
 
     #[command(flatten)]
@@ -90,62 +88,71 @@ async fn run_main() -> Result<(), BaursakError> {
         return Ok(());
     }
 
-    let workspace = match cli.file {
-        Some(file) => Workspace::load_from_file(file, cli.rerun).await?,
-        None => Workspace::load(cli.rerun).await?,
-    };
+    if cli.subcommand.definitions {
+        return write_definitions().await;
+    }
 
+    let workspace = Workspace::load(cli.file.as_deref(), cli.rerun).await?;
     if cli.subcommand.list {
-        println!("Available tasks:");
-        let entries: Vec<(String, Option<String>)> = workspace
-            .tasktree
-            .first()
-            .expect("Workspace should be loaded with at least one taskfile")
-            .tasks
-            .public_tasks()
-            .into_iter()
-            .map(|task| {
-                let label = if task.aliases.is_empty() {
-                    task.name.clone()
-                } else {
-                    format!("{} ({})", task.name, task.aliases.join(", "))
-                };
-                let description = task.description.clone().or_else(|| match &task.run {
-                    TaskAction::Alias(target) => Some(format!("alias for {target}")),
-                    _ => None,
-                });
-                (label, description)
-            })
-            .collect();
-
-        let max_label_len = entries
-            .iter()
-            .map(|(label, _)| label.chars().count())
-            .max()
-            .unwrap_or(0);
-
-        for (label, description) in entries {
-            match description {
-                Some(description) => println!("  {label:<max_label_len$}  # {description}"),
-                None => println!("  {label}"),
-            }
-        }
-    } else if cli.subcommand.definitions {
-        let dir = PathBuf::from("meta");
-        fs::create_dir_all(&dir)
-            .await
-            .map_err(|e| BaursakError::io(e, format!("could not create directory {dir:?}")))?;
-
-        let path = dir.join("baursak.lua");
-        fs::write(&path, META_FILE)
-            .await
-            .map_err(|e| BaursakError::io(e, format!("could not write {path:?}")))?;
-
-        // TODO: print the absolute path; "meta" is relative to the config's directory, not the directory bk was run from
-        println!("generated type definitions at {dir:?}");
+        list_tasks(&workspace);
     } else {
         workspace.run(cli.task.as_deref(), &cli.args).await?;
     }
 
     Ok(())
+}
+
+async fn write_definitions() -> Result<(), BaursakError> {
+    let dir = PathBuf::from("meta");
+    fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| BaursakError::io(e, format!("could not create directory {dir:?}")))?;
+
+    let path = dir.join("baursak.lua");
+    fs::write(&path, META_FILE)
+        .await
+        .map_err(|e| BaursakError::io(e, format!("could not write {path:?}")))?;
+
+    println!("generated type definitions at {dir:?}");
+    Ok(())
+}
+
+fn list_tasks(workspace: &Workspace) {
+    println!("Available tasks:");
+
+    let entries: Vec<(String, Option<String>)> = workspace
+        .taskfiles
+        .first()
+        .expect("Workspace should be loaded with at least one taskfile")
+        .tasks
+        .public_tasks()
+        .into_iter()
+        .map(|task| {
+            let label = if task.aliases.is_empty() {
+                task.name.clone()
+            } else {
+                format!("{} ({})", task.name, task.aliases.join(", "))
+            };
+
+            let description = task.description.clone().or_else(|| match &task.run {
+                TaskAction::Alias(target) => Some(format!("alias for {target}")),
+                _ => None,
+            });
+
+            (label, description)
+        })
+        .collect();
+
+    let max_label_len = entries
+        .iter()
+        .map(|(label, _)| label.chars().count())
+        .max()
+        .unwrap_or(0);
+
+    for (label, description) in entries {
+        match description {
+            Some(description) => println!("  {label:<max_label_len$}  # {description}"),
+            None => println!("  {label}"),
+        }
+    }
 }

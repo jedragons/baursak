@@ -2,7 +2,7 @@ use std::{collections::HashMap, env, ffi::OsString, fs, io, path::PathBuf, sync:
 
 use mlua::{FromLua, Lua, Value};
 
-use crate::taskfile::Taskfile;
+use crate::{builtins::fs::LuaPath, taskfile::Taskfile};
 
 #[derive(Clone, Debug, Default)]
 pub enum Selection {
@@ -19,6 +19,7 @@ impl Selection {
             Self::File(path) => Some(path.clone()),
             Self::Default => file.dotenv.lock().unwrap().clone(),
         };
+
         let optional = path.is_none();
         let dir = file.path.parent().expect("taskfile has a parent");
         Some((dir.join(path.unwrap_or_else(|| ".env".into())), optional))
@@ -26,11 +27,13 @@ impl Selection {
 }
 
 impl FromLua for Selection {
-    fn from_lua(value: Value, _: &Lua) -> mlua::Result<Self> {
+    fn from_lua(value: Value, lua: &Lua) -> mlua::Result<Self> {
         match value {
             Value::Nil => Ok(Self::Default),
             Value::Boolean(false) => Ok(Self::Disabled),
-            Value::String(path) => Ok(Self::File(PathBuf::from(path.to_str()?.as_ref()))),
+            Value::String(_) | Value::UserData(_) => {
+                Ok(Self::File(LuaPath::from_lua(value, lua)?.0))
+            }
             _ => Err(mlua::Error::runtime("expected a dotenv file path or false")),
         }
     }
@@ -70,6 +73,7 @@ impl EnvironmentAdditions {
         let Some((path, optional)) = selection.path(file) else {
             return Ok(Self::default());
         };
+
         crate::watch::file(&path);
 
         let contents = match fs::read_to_string(&path) {
@@ -92,7 +96,6 @@ impl EnvironmentAdditions {
         };
 
         let mut values = HashMap::new();
-
         for entry in dotenvy::from_read_iter(contents.trim_start_matches('\u{feff}').as_bytes()) {
             let (name, value) = entry.map_err(|_| invalid())?;
             if value.contains('\0') {

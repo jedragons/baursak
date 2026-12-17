@@ -10,13 +10,15 @@ use std::{
     fs::{self, File, TryLockError},
     io,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
+use mlua::{Error, FromLua, Lua, LuaSerdeExt, Table, Value};
 use serde::{Deserialize, Serialize};
 use tokio::task::spawn_blocking;
 
-use crate::{task::Task, taskfile::Taskfile};
+use crate::{builtins::fs::LuaPath, task::Task, taskfile::Taskfile};
 use files::{Files, Patterns};
 
 const SCHEMA: &str = "v2";
@@ -29,8 +31,7 @@ pub enum Mode {
     Content,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct Config {
     pub(crate) inputs: Vec<String>,
     pub(crate) outputs: Vec<String>,
@@ -38,11 +39,33 @@ pub struct Config {
     hash: Mode,
 }
 
+impl FromLua for Config {
+    fn from_lua(value: Value, lua: &Lua) -> mlua::Result<Self> {
+        let table = Table::from_lua(value, lua)?;
+        let mut config = Self::default();
+
+        for pair in table.pairs::<String, Value>() {
+            let (key, value) = pair?;
+            match key.as_str() {
+                "inputs" => config.inputs = LuaPath::glob_list(Table::from_lua(value, lua)?)?,
+                "outputs" => config.outputs = LuaPath::glob_list(Table::from_lua(value, lua)?)?,
+                "env" => config.env = lua.from_value(value)?,
+                "hash" => config.hash = lua.from_value(value)?,
+                _ => return Err(Error::runtime(format!("unknown cache field `{key}`"))),
+            }
+        }
+
+        config.validate().map_err(Error::external)?;
+        Ok(config)
+    }
+}
+
 impl Config {
-    pub fn validate(&self) -> io::Result<()> {
+    fn validate(&self) -> io::Result<()> {
         if self.inputs.is_empty() && self.env.is_empty() {
             return Err(io::Error::other("expected inputs or env"));
         }
+
         for name in &self.env {
             if name.is_empty() || name.contains(['=', '\0', '*', '?', '[', ']']) {
                 return Err(io::Error::other(
@@ -76,7 +99,7 @@ pub struct Pending {
 impl Config {
     pub async fn lookup(
         &self,
-        taskfile: &Taskfile,
+        taskfile: &Arc<Taskfile>,
         task: &Task,
         snapshot: Snapshot,
         force: bool,
@@ -84,6 +107,7 @@ impl Config {
         let path = entry_path(taskfile, task)?;
         let lock = lock(&path).await?;
         let rerun = taskfile.rerun || force;
+
         let entry = Pending {
             _lock: lock,
             path,
@@ -99,26 +123,19 @@ impl Config {
     }
 }
 
+fn cache_dir(file: &Taskfile) -> PathBuf {
+    file.directory.join(".baursak/cache").join(SCHEMA)
+}
+
 fn entry_path(file: &Taskfile, task: &Task) -> io::Result<PathBuf> {
     let key = digest((&file.path, &task.name))?;
-    Ok(file
-        .directory
-        .join(".baursak/cache")
-        .join(SCHEMA)
-        .join(format!("{key}.json")))
+    Ok(cache_dir(file).join(format!("{key}.json")))
 }
 
 // One outer Lua action can call any other cached task. Acquire this lock
 // before its entry lock and inherit it across run() to avoid AB/BA waits.
 pub(crate) async fn lua_lock(file: &Taskfile) -> io::Result<File> {
-    lock(
-        &file
-            .directory
-            .join(".baursak/cache")
-            .join(SCHEMA)
-            .join("lua"),
-    )
-    .await
+    lock(&cache_dir(file).join("lua")).await
 }
 
 impl Pending {
@@ -159,6 +176,7 @@ impl Pending {
         {
             return Err(error);
         }
+
         Ok(Lookup::Miss(Box::new(self)))
     }
 
@@ -179,6 +197,7 @@ impl Pending {
         if !outputs.all_matched || !outputs.files.same_sizes(&old.outputs) {
             return Ok(None);
         }
+
         Ok(Some(outputs.files))
     }
 
@@ -211,6 +230,7 @@ impl Pending {
         if !inputs.same_stamps(&self.snapshot.inputs) {
             return Ok(None);
         }
+
         if self.mode == Mode::Content {
             inputs.hash_all(&self.cwd, self.mode, None)?;
             if inputs != self.snapshot.inputs {
@@ -244,9 +264,11 @@ impl Snapshot {
     fn load(path: &Path) -> Option<(String, Self)> {
         let data = fs::read(path).ok()?;
         let (checksum, snapshot): (String, Self) = serde_json::from_slice(&data).ok()?;
+
         if checksum != digest(&snapshot).ok()? {
             return None;
         }
+
         Some((checksum, snapshot))
     }
 
