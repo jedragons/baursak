@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
+- Tasks load an optional `.env` beside their taskfile. Select a different file with `dotenv("path")`, override it per task with `dotenv = "path"`, or disable loading with `dotenv = false`. Existing environment variables take precedence.
 - Opt-in shell and Lua task caching with file and environment inputs, output verification, and `-r`/`--rerun` for forced runs across dependencies.
 - Loading Lua task definition files
 - Basic shell tasks

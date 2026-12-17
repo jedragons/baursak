@@ -26,3 +26,4 @@ subst = "0.3.8"
 thiserror = "2.0.21"
 tokio = { version = "1.53.2", features = ["full"] }
 which = "8.0.6"
+dotenvy = "0.15.7"

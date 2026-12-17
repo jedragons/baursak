@@ -79,6 +79,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "clap",
+ "dotenvy",
  "futures",
  "globset",
  "mlua",
@@ -206,6 +207,12 @@ checksum = "792875f53bfca91efff5671af88fdc4e2522c9f2252002f23045316c3aaaba4f"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "dotenvy"
+version = "0.15.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 
 [[package]]
 name = "either"

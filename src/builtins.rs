@@ -3,9 +3,15 @@ use std::{collections::HashMap, env};
 use mlua::{Lua, LuaSerdeExt, Result, Table, Value, Variadic};
 use serde::Deserialize;
 
-use crate::{shell, task::Task, taskfile::Taskfile};
+use crate::{
+    dotenv::{self, EnvironmentAdditions},
+    shell,
+    task::Task,
+    taskfile::Taskfile,
+};
 
 pub fn add_builtins(lua: &Lua, t: &Table) -> Result<()> {
+    t.set("dotenv", lua.create_function(dotenv::set_default)?)?;
     t.set("task", lua.create_function(self::task)?)?;
     t.set("alias", lua.create_function(self::alias)?)?;
     t.set("sh", lua.create_async_function(self::sh)?)?;
@@ -54,18 +60,19 @@ async fn sh(lua: Lua, cmd: Value) -> Result<()> {
     let taskfile = Taskfile::get(&lua);
     let cwd = taskfile.working_dir(&lua);
     let quiet = taskfile.current_task(&lua).is_some_and(|t| t.quiet);
+    let env = EnvironmentAdditions::current(&lua)?;
     let string_cmd;
 
     let code = match cmd {
         LuaCommand::String(cmd) => {
-            string_cmd = cmd;
+            string_cmd = env.display(&cmd).to_owned();
             if !quiet {
                 println!("$ {string_cmd}");
             }
-            shell::run_cmd(&string_cmd, &cwd).await?
+            shell::run_cmd(&cmd, &cwd, &env).await?
         }
         LuaCommand::Table(table) => {
-            string_cmd = shlex::try_join(table.iter().map(String::as_str))
+            string_cmd = shlex::try_join(table.iter().map(|arg| env.display(arg)))
                 .map_err(|_| mlua::Error::external("Could not execute command with NUL bytes"))?;
 
             let Some((program, args)) = table.split_first() else {
@@ -75,7 +82,7 @@ async fn sh(lua: Lua, cmd: Value) -> Result<()> {
             if !quiet {
                 println!("$ {string_cmd}");
             }
-            shell::run_program(program, args, &cwd).await?
+            shell::run_program(program, args, &cwd, &env).await?
         }
     };
 

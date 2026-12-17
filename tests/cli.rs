@@ -431,6 +431,8 @@ alias("b", "a")
 
 #[path = "cli/cache.rs"]
 mod cache;
+#[path = "cli/dotenv.rs"]
+mod dotenv;
 
 #[test]
 fn nested_run_reports_one_traceback_with_all_callers() {
