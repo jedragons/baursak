@@ -98,7 +98,7 @@ impl Drop for Writing<'_> {
 }
 
 async fn execute(cli: &Cli) -> Result<(), BaursakError> {
-    let workspace = Workspace::load(cli.file.as_deref(), cli.rerun).await?;
+    let workspace = Workspace::load(cli.file.as_deref(), cli.options).await?;
     workspace.run(cli.task.as_deref(), &cli.args).await?;
     Ok(())
 }

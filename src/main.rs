@@ -28,9 +28,8 @@ struct Cli {
     #[arg(long, short)]
     file: Option<PathBuf>,
 
-    /// Run cached tasks and their dependencies again
-    #[arg(short, long)]
-    rerun: bool,
+    #[command(flatten)]
+    options: RunOptions,
 
     /// Watch for changes and rerun the task
     #[arg(short, long, conflicts_with_all = ["list", "dump", "definitions"])]
@@ -42,6 +41,21 @@ struct Cli {
 
     #[command(flatten)]
     subcommand: Subcommand,
+}
+
+#[derive(clap::Args, Clone, Copy, Debug)]
+struct RunOptions {
+    /// Run cached tasks and their dependencies again
+    #[arg(short, long)]
+    rerun: bool,
+
+    /// Explain cache decisions on stderr
+    #[arg(long)]
+    explain: bool,
+
+    /// Show task durations including dependencies on stderr
+    #[arg(long)]
+    timings: bool,
 }
 
 #[derive(clap::Args, Debug, Default)]
@@ -92,7 +106,7 @@ async fn run_main() -> Result<(), BaursakError> {
         return write_definitions().await;
     }
 
-    let workspace = Workspace::load(cli.file.as_deref(), cli.rerun).await?;
+    let workspace = Workspace::load(cli.file.as_deref(), cli.options).await?;
     if cli.subcommand.list {
         list_tasks(&workspace);
     } else {

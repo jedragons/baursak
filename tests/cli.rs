@@ -561,6 +561,9 @@ fn run_during_script_loading_keeps_the_main_chunk_frame() {
     assert_eq!(err.matches("stack traceback:").count(), 1, "{err}");
 }
 
+#[path = "cli/diagnostics.rs"]
+mod diagnostics;
+
 #[path = "cli/watch.rs"]
 mod watch;
 

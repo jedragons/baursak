@@ -1,4 +1,4 @@
-use std::{cell::RefCell, sync::Arc};
+use std::{cell::RefCell, sync::Arc, time::Instant};
 
 use super::{CURRENT, ResolvedArgs, Task, TaskAction, TaskArgs, TaskMap, resolve_alias};
 use crate::{
@@ -9,6 +9,20 @@ use crate::{
     taskfile::Taskfile,
     watch,
 };
+
+// A watch restart or a failed sibling can drop a running task mid-execution.
+struct TaskTimer {
+    name: String,
+    start: Instant,
+    status: &'static str,
+}
+
+impl Drop for TaskTimer {
+    fn drop(&mut self) {
+        let ms = self.start.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("[timing] {}: {ms:.2} ms ({})", self.name, self.status);
+    }
+}
 
 // Resolve the full declared dependency tree before starting any sibling.
 struct PreparedTask {
@@ -70,8 +84,23 @@ impl PreparedTask {
     }
 
     async fn execute(self, file: &Arc<Taskfile>) -> Result<Option<Call>, RunError> {
+        let mut timer = file.options.timings.then(|| TaskTimer {
+            name: self.task.name.clone(),
+            start: Instant::now(),
+            status: "cancelled",
+        });
+
         let scope = Scope::for_task(&self.task);
-        ACTIVE.scope(scope, self.run_scoped(file)).await
+        let result = ACTIVE.scope(scope, self.run_scoped(file)).await;
+
+        if let Some(timer) = &mut timer {
+            timer.status = match &result {
+                Ok(_) => "ok",
+                Err(RunError::Restart(_)) => "restart",
+                Err(_) => "failed",
+            };
+        }
+        result
     }
 
     async fn run_scoped(self, file: &Arc<Taskfile>) -> Result<Option<Call>, RunError> {
@@ -108,6 +137,10 @@ impl PreparedTask {
             None
         };
 
+        if file.options.explain && task.cache.is_none() {
+            eprintln!("[cache] {}: disabled", task.name);
+        }
+
         if !tracked {
             task.action(args, command, env).await?;
             return Ok(None);
@@ -136,9 +169,17 @@ impl PreparedTask {
         let mut pending = None;
         if let Some(config) = &task.cache {
             let snapshot = Snapshot::from_trace(fingerprint.clone(), trace);
-            let force = !reusable || watch::forced(&task.name);
+            let bypass = if !reusable {
+                Some("task or dependency cannot be fingerprinted")
+            } else if file.options.rerun {
+                Some("--rerun")
+            } else if watch::forced(&task.name) {
+                Some("watch restart")
+            } else {
+                None
+            };
             let lookup = config
-                .lookup(file, &task, snapshot, force)
+                .lookup(file, &task, snapshot, bypass)
                 .await
                 .map_err(cache_error)?;
 
@@ -165,6 +206,9 @@ impl PreparedTask {
         }
 
         let Some(trace) = ACTIVE.with(|s| s.trace.take()) else {
+            if let Some(entry) = pending {
+                entry.explain("not saved (incomplete dependency trace)");
+            }
             return Ok(None);
         };
 
