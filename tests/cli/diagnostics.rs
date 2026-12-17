@@ -28,6 +28,11 @@ task("build", {
     check(explain, "built", "[cache] build: miss (no previous entry)");
     check(&["build"], "[cached] build", "");
     check(explain, "[cached] build", "[cache] build: hit");
+
+    let timed = bk_in(dir.path(), &["--timings", "build"]);
+    assert!(timed.status.success(), "{}", stderr(&timed));
+    assert!(stderr(&timed).trim().ends_with("ms (cached)"));
+
     check(
         &["--explain", "-r"],
         "built",

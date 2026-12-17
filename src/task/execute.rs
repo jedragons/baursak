@@ -91,16 +91,20 @@ impl PreparedTask {
         });
 
         let scope = Scope::for_task(&self.task);
-        let result = ACTIVE.scope(scope, self.run_scoped(file)).await;
+        ACTIVE
+            .scope(scope, async {
+                let result = self.run_scoped(file).await;
 
-        if let Some(timer) = &mut timer {
-            timer.status = match &result {
-                Ok(_) => "ok",
-                Err(RunError::Restart(_)) => "restart",
-                Err(_) => "failed",
-            };
-        }
-        result
+                if let Some(timer) = &mut timer {
+                    timer.status = match &result {
+                        Ok(_) => ACTIVE.with(|s| s.outcome.get()),
+                        Err(RunError::Restart(_)) => "restart",
+                        Err(_) => "failed",
+                    };
+                }
+                result
+            })
+            .await
     }
 
     async fn run_scoped(self, file: &Arc<Taskfile>) -> Result<Option<Call>, RunError> {
@@ -189,6 +193,7 @@ impl PreparedTask {
                         hit.watch(file, &mut Scope::stack());
                     }
 
+                    ACTIVE.with(|s| s.outcome.set("cached"));
                     println!("[cached] {}", task.name);
                     return Ok(Some(invocation.finish(target, hit)));
                 }
@@ -265,6 +270,7 @@ impl Task {
         command: Option<String>,
         env: EnvironmentAdditions,
     ) -> Result<(), RunError> {
+        ACTIVE.with(|s| s.outcome.set("ok"));
         match &self.run {
             TaskAction::None => Ok(()),
             TaskAction::Alias(_) => unreachable!("aliases are resolved before execution"),
