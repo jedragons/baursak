@@ -7,7 +7,7 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 
-use crate::dotenv::Environment;
+use crate::dotenv::EnvironmentAdditions;
 use tokio::process::Command;
 
 enum ShellKind {
@@ -21,7 +21,7 @@ struct Shell {
     path: PathBuf,
 }
 
-pub async fn run_cmd(cmd: &str, cwd: &Path, env: &Environment) -> Result<i32, io::Error> {
+pub async fn run_cmd(cmd: &str, cwd: &Path, env: &EnvironmentAdditions) -> Result<i32, io::Error> {
     do_run(shell_command(cmd, env), cwd).await
 }
 
@@ -35,7 +35,7 @@ pub fn shell_path() -> &'static Path {
 }
 
 /// Builds a command that runs `cmd` in the detected shell.
-pub fn shell_command(cmd: &str, env: &Environment) -> Command {
+pub fn shell_command(cmd: &str, env: &EnvironmentAdditions) -> Command {
     let shell = detected_shell();
 
     let mut command = Command::new(&shell.path);
@@ -71,7 +71,7 @@ pub async fn run_program(
     program: &str,
     args: &[String],
     cwd: &Path,
-    env: &Environment,
+    env: &EnvironmentAdditions,
 ) -> Result<i32, io::Error> {
     let mut command = Command::new(program);
     command.args(args).envs(env.additions());

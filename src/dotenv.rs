@@ -23,10 +23,8 @@ impl FromLua for Selection {
     }
 }
 
-// Scope the snapshot to the Lua action's future, including any Lua coroutines.
-// Nested run() calls install their own snapshot and restore the caller's on return.
 tokio::task_local! {
-    pub static CURRENT: Environment;
+    pub static CURRENT: EnvironmentAdditions;
 }
 
 pub fn set_default(lua: &Lua, selection: Selection) -> mlua::Result<()> {
@@ -35,19 +33,19 @@ pub fn set_default(lua: &Lua, selection: Selection) -> mlua::Result<()> {
             "dotenv must be called at taskfile scope",
         ));
     }
+
     let Selection::File(path) = selection else {
         return Err(mlua::Error::runtime("dotenv expects a file path"));
     };
+
     *Taskfile::get(lua).dotenv.lock().unwrap() = Some(path);
     Ok(())
 }
 
-// Store only additions. Child processes inherit the rest directly, including
-// empty and non-Unicode process variables.
 #[derive(Clone, Default)]
-pub struct Environment(Arc<HashMap<String, String>>);
+pub struct EnvironmentAdditions(Arc<HashMap<String, String>>);
 
-impl Environment {
+impl EnvironmentAdditions {
     pub fn current(lua: &Lua) -> io::Result<Self> {
         match CURRENT.try_with(Clone::clone) {
             Ok(env) => Ok(env),
@@ -64,6 +62,7 @@ impl Environment {
         let optional = path.is_none();
         let dir = file.path.parent().expect("taskfile has a parent");
         let path = dir.join(path.unwrap_or_else(|| ".env".into()));
+
         let contents = match fs::read_to_string(&path) {
             Ok(contents) => contents,
             Err(e) if optional && e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
@@ -74,6 +73,7 @@ impl Environment {
                 ));
             }
         };
+
         // dotenvy's parse errors contain the original line, which can include secrets.
         let invalid = || {
             io::Error::new(
@@ -81,7 +81,9 @@ impl Environment {
                 format!("invalid dotenv file {path:?}"),
             )
         };
+
         let mut values = HashMap::new();
+
         for entry in dotenvy::from_read_iter(contents.trim_start_matches('\u{feff}').as_bytes()) {
             let (name, value) = entry.map_err(|_| invalid())?;
             if value.contains('\0') {
@@ -91,6 +93,7 @@ impl Environment {
                 values.insert(name, value);
             }
         }
+
         Ok(Self(Arc::new(values)))
     }
 
@@ -100,6 +103,7 @@ impl Environment {
             env::vars_os()
                 .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))),
         );
+
         vars
     }
 

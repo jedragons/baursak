@@ -4,7 +4,7 @@ use mlua::{Lua, LuaSerdeExt, Result, Table, Value, Variadic};
 use serde::Deserialize;
 
 use crate::{
-    dotenv::{self, Environment},
+    dotenv::{self, EnvironmentAdditions},
     shell,
     task::Task,
     taskfile::Taskfile,
@@ -60,7 +60,7 @@ async fn sh(lua: Lua, cmd: Value) -> Result<()> {
     let taskfile = Taskfile::get(&lua);
     let cwd = taskfile.working_dir(&lua);
     let quiet = taskfile.current_task(&lua).is_some_and(|t| t.quiet);
-    let env = Environment::current(&lua)?;
+    let env = EnvironmentAdditions::current(&lua)?;
     let string_cmd;
 
     let code = match cmd {

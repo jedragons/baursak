@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use crate::{
     cache::{self, ACTIVE, Call, Config, Invocation, Lookup, Scope, Snapshot, Trace},
-    dotenv::{self, Environment, Selection},
+    dotenv::{self, EnvironmentAdditions, Selection},
     errors::RunError,
     shell,
     taskfile::Taskfile,
@@ -282,10 +282,11 @@ impl Task {
         let (locked, tracked) = ACTIVE.with(|s| (s.locked.get(), s.trace.borrow().is_some()));
         let depends = self.dependencies(&lua, &tasks, locked).await?;
         let file = Taskfile::get(&lua);
-        let env = Environment::load(&file, &self.dotenv).map_err(|error| RunError::Dotenv {
-            task: self.name.clone(),
-            error,
-        })?;
+        let env =
+            EnvironmentAdditions::load(&file, &self.dotenv).map_err(|error| RunError::Dotenv {
+                task: self.name.clone(),
+                error,
+            })?;
         let bound = args.bind(self).collect();
         let variables = Variables {
             args: &bound,
@@ -404,7 +405,7 @@ impl Task {
         lua: Lua,
         bound: HashMap<String, String>,
         command: Option<String>,
-        env: Environment,
+        env: EnvironmentAdditions,
     ) -> Result<(), RunError> {
         match &self.run {
             TaskAction::None => Ok(()),
@@ -437,7 +438,7 @@ impl Task {
         &self,
         original_cmd: &str,
         cmd: &str,
-        env: &Environment,
+        env: &EnvironmentAdditions,
     ) -> Result<(), RunError> {
         if !self.quiet {
             println!("$ {original_cmd}");
@@ -467,7 +468,7 @@ impl Task {
 // against the environment without saving its argument values.
 struct Variables<'a> {
     args: &'a HashMap<String, String>,
-    env: &'a Environment,
+    env: &'a EnvironmentAdditions,
     names: RefCell<Vec<String>>,
 }
 

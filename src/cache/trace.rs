@@ -13,7 +13,7 @@ use super::{
     lua::{self, Module},
 };
 use crate::{
-    dotenv::Environment,
+    dotenv::EnvironmentAdditions,
     shell,
     task::{Task, TaskAction, TaskArgs, resolve_alias},
     taskfile::Taskfile,
@@ -109,7 +109,12 @@ impl Invocation {
         }
     }
 
-    pub fn fingerprint(&self, file: &Taskfile, task: &Task, env: &Environment) -> Option<String> {
+    pub fn fingerprint(
+        &self,
+        file: &Taskfile,
+        task: &Task,
+        env: &EnvironmentAdditions,
+    ) -> Option<String> {
         let mut environment = BTreeMap::new();
         for name in task
             .cache
@@ -200,7 +205,7 @@ impl Call {
             return Ok(false);
         };
         let old = &mut self.snapshot;
-        let env = Environment::load(file, &task.dotenv)?;
+        let env = EnvironmentAdditions::load(file, &task.dotenv)?;
         if self.invocation.fingerprint(file, &task, &env).as_ref() != Some(&old.fingerprint) {
             return Ok(false);
         }
