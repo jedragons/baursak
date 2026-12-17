@@ -102,10 +102,10 @@ impl Outcome {
         cwd: &Path,
         opts: &Options,
     ) -> io::Result<ExitStatus> {
-        let merged = streams::configure(&mut command, cwd, opts)?;
+        let pipes = streams::configure(&mut command, cwd, opts)?;
         let mut child = process::spawn_command(command, opts.timeout.is_some())?;
         let stdin = child.stdin.take();
-        let stdout = merged.or_else(|| child.stdout.take());
+        let stdout = pipes.merged.or_else(|| child.stdout.take());
         let stderr = child.stderr.take();
 
         let run = async {
@@ -113,8 +113,8 @@ impl Outcome {
             // as soon as the child fills either pipe.
             tokio::try_join!(
                 streams::write(stdin, opts.input.as_deref()),
-                streams::read(stdout, &mut self.stdout),
-                streams::read(stderr, &mut self.stderr),
+                streams::read(stdout, pipes.stdout_file, &mut self.stdout),
+                streams::read(stderr, pipes.stderr_file, &mut self.stderr),
             )?;
             child.wait().await
         };
