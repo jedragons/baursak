@@ -37,7 +37,7 @@ pub enum WorkspaceError {
     LiveDirectoryChange,
 
     #[error("native build {1:?} failed: {0}")]
-    NativeBuild(#[source] RunError, PathBuf),
+    NativeBuild(#[source] Box<RunError>, PathBuf),
 
     #[error("no task file found")]
     NoTaskFileFound,

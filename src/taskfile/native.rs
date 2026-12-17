@@ -59,7 +59,7 @@ pub(super) async fn prepare(
         let target = task.name.clone();
         Box::pin(Arc::new(task).execute(&file, TaskArgs::default(), target))
             .await
-            .map_err(|e| WorkspaceError::NativeBuild(e, build))?;
+            .map_err(|e| WorkspaceError::NativeBuild(Box::new(e), build))?;
         break;
     }
 
