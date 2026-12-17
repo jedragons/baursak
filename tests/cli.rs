@@ -572,3 +572,6 @@ mod filesystem;
 
 #[path = "cli/registration.rs"]
 mod registration;
+
+#[path = "cli/json.rs"]
+mod json;

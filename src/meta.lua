@@ -121,6 +121,30 @@ function has_cmd(...) end
 ---@param ... string
 function assert_cmd(...) end
 
+---@class JsonOptions
+---@field pretty? boolean Indent nested values. Defaults to false.
+
+---Use json.null to preserve null fields and array elements.
+---@class Json
+---@field null lightuserdata
+json = {}
+
+---Create an empty array. An unmarked empty table encodes as an object.
+---@return any[]
+function json.array() end
+
+---Decode a JSON string. Arrays remain arrays when emptied.
+---@param text string
+---@return any
+function json.decode(text) end
+
+---Encode a scalar, a dense one-based array or a string-keyed object.
+---Mixed tables, cycles and non-finite numbers raise errors.
+---@param value any
+---@param options? JsonOptions
+---@return string
+function json.encode(value, options) end
+
 ---@alias PathLike string|Path
 ---@alias PathIterator fun(): Path?
 

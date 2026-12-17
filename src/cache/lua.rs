@@ -3,7 +3,7 @@
 
 use std::{collections::HashMap, fs, path::PathBuf};
 
-use mlua::{Function, Lua, Table, Value, ffi};
+use mlua::{Function, Lua, LuaSerdeExt, Table, Value, ffi};
 use serde::{Deserialize, Serialize};
 
 use super::digest;
@@ -55,6 +55,7 @@ fn scalar(value: &Value) -> Option<Vec<u8>> {
         Value::Integer(v) => (2, v.to_le_bytes().to_vec()),
         Value::Number(v) => (3, v.to_bits().to_le_bytes().to_vec()),
         Value::String(v) => (4, v.as_bytes().to_vec()),
+        v if v.is_null() => (5, vec![]),
         _ => return None,
     };
 
@@ -133,9 +134,15 @@ impl Graph<'_> {
                 let path = data.borrow::<crate::builtins::fs::LuaPath>().ok()?;
                 self.field(b'p', path.0.as_os_str().as_encoded_bytes());
             }
-            Value::Table(table) if table.metatable().is_none() => {
+            Value::Table(table) => {
+                // A captured JSON array remains distinct from an empty object.
+                let tag = match table.metatable() {
+                    None => b't',
+                    Some(mt) if mt == self.lua.array_metatable() => b'a',
+                    _ => return None,
+                };
                 let entries = entries(&table).ok()?;
-                self.field(b't', &entries.len().to_le_bytes());
+                self.field(tag, &entries.len().to_le_bytes());
                 for (key, child) in entries {
                     self.field(b'k', &key);
                     self.visit(child, depth + 1)?;

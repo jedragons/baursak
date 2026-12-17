@@ -22,8 +22,8 @@ mlua = { version = "0.12.3", features = ["async", "lua55", "send", "serde", "ven
 notify = "9"
 process-wrap = { version = "11", features = ["tokio1"] }
 same-file = "1"
-serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1"
+serde = { version = "1.0.230", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
 shlex = "2.0.1"
 subst = "0.3.8"
 thiserror = "2.0.21"
