@@ -155,6 +155,44 @@ pub struct Files {
 }
 
 impl Files {
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.entries.keys().map(PathBuf::as_path)
+    }
+
+    pub fn literals<'a>(paths: impl Iterator<Item = &'a Path>) -> io::Result<Option<Self>> {
+        let mut files = Self::default();
+        for path in paths {
+            if !path.is_file() {
+                return Ok(None);
+            }
+
+            let record = Record {
+                stamp: Stamp::read(path)?,
+                digest: String::new(),
+            };
+            files.entries.insert(path.to_owned(), record);
+        }
+
+        Ok(Some(files))
+    }
+
+    pub fn refresh(&mut self, cwd: &Path, mode: Mode) -> io::Result<bool> {
+        let Some(mut files) = Self::literals(self.paths())? else {
+            return Ok(false);
+        };
+
+        if !files.same_sizes(self) || !files.verify_contents(cwd, mode, self)? {
+            return Ok(false);
+        }
+
+        *self = files;
+        Ok(true)
+    }
+
     fn matches(&self, previous: &Self, equal: impl Fn(&Record, &Record) -> bool) -> bool {
         self.entries.len() == previous.entries.len()
             && self
@@ -197,8 +235,8 @@ impl Files {
         self.matches(previous, |new, old| new.digest == old.digest)
     }
 
-    // A changed output forces a run, so stop reading at the first difference.
-    pub fn verify_outputs(&mut self, cwd: &Path, mode: Mode, previous: &Self) -> io::Result<bool> {
+    // A changed file forces a run, so stop reading at the first difference.
+    pub fn verify_contents(&mut self, cwd: &Path, mode: Mode, previous: &Self) -> io::Result<bool> {
         for (path, record) in &mut self.entries {
             let Some(old) = previous.entries.get(path) else {
                 return Ok(false);

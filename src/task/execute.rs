@@ -234,6 +234,12 @@ impl PreparedTask {
             task.action(args, command, env).await?;
         }
 
+        if let Some(entry) = &mut pending
+            && !entry.discover().await.map_err(cache_error)?
+        {
+            return Ok(None);
+        }
+
         let Some(trace) = ACTIVE.with(|s| s.trace.take()) else {
             if let Some(entry) = pending {
                 entry.explain("not saved (incomplete dependency trace)");

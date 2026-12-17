@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
+- Set `cache.depfile` to a Make-style file written by a shell or Lua action to track and watch discovered prerequisites alongside `cache.inputs`.
 - Read and write JSON with `json.decode` and `json.encode`. Use `json.null` for null values and `json.array()` for empty arrays.
 - Use `fs` and `fs.path()` for task-relative file operations, path composition, directory traversal and globbing. Pass paths directly to `sh` argument lists, working directories and redirections.
 - Use `--explain` for cache decisions and `--timings` for task durations including dependencies. Both write to stderr and work in watch mode.

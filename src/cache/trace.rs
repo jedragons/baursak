@@ -188,6 +188,10 @@ impl Snapshot {
     // A cache hit skips Lua and its run() calls. Restore their watch paths
     // from the validated trace without invoking those tasks again.
     pub fn watch(&self, file: &Taskfile, stack: &mut Vec<String>) {
+        for path in self.discovered.paths() {
+            crate::watch::file(path);
+        }
+
         for module in &self.trace.modules {
             module.watch(&file.lua);
         }
@@ -248,6 +252,7 @@ impl Call {
             && self.invocation == other.invocation
             && a.fingerprint == b.fingerprint
             && a.inputs.same_contents(&b.inputs)
+            && a.discovered.same_contents(&b.discovered)
             && a.outputs.same_contents(&b.outputs)
             && a.trace.modules == b.trace.modules
             && a.trace.calls.len() == b.trace.calls.len()
@@ -288,6 +293,10 @@ impl Config {
     fn verify_files(&self, task: &Task, old: &mut Snapshot) -> io::Result<bool> {
         let cwd = &task.working_dir;
 
+        if !old.discovered.refresh(cwd, self.hash)? {
+            return Ok(false);
+        }
+
         for (patterns, files, outputs) in [
             (&self.inputs, &mut old.inputs, false),
             (&self.outputs, &mut old.outputs, true),
@@ -295,7 +304,7 @@ impl Config {
             let mut scan = Patterns::new(patterns)?.scan(cwd)?;
             if (outputs && !scan.all_matched)
                 || !scan.files.same_sizes(files)
-                || !scan.files.verify_outputs(cwd, self.hash, files)?
+                || !scan.files.verify_contents(cwd, self.hash, files)?
             {
                 return Ok(false);
             }

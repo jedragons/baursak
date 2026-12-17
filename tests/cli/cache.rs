@@ -721,3 +721,97 @@ task("parent", {cache = {inputs = {"src"}}, run = function() run("child") end})
         );
     }
 }
+
+#[test]
+fn depfile_replaces_literal_inputs_and_keeps_discovery_inputs() {
+    let dir = TempDir::new("depfile");
+    dir.write(
+        "baursak.lua",
+        r#"
+task("build", {
+    working_dir = "app",
+    cache = { inputs = {"source"}, depfile = fs.path("build.d"), hash = "content" },
+    run = function()
+        fs.write("build.d", "ignored: " .. fs.read("source"))
+    end,
+})
+"#,
+    );
+    dir.write("app/source", r"a\ [x] a\ [x]");
+    dir.write("app/a [x]", "one");
+    assert!(!cached(&dir, &["build"]));
+    fs::remove_file(dir.path().join("app/build.d")).unwrap();
+    dir.write("app/a x", "unrelated");
+    assert!(cached(&dir, &["build"]));
+
+    dir.write("app/a [x]", "two");
+    let out = bk_in(dir.path(), &["--explain", "build"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stderr(&out).contains("depfile inputs changed"));
+
+    dir.write("app/source", "../new");
+    dir.write("new", "first");
+    assert!(!cached(&dir, &["build"]));
+    dir.write("app/a [x]", "obsolete");
+    assert!(cached(&dir, &["build"]));
+
+    fs::remove_file(dir.path().join("new")).unwrap();
+    assert!(!cached(&dir, &["build"]));
+    assert!(!cached(&dir, &["build"]));
+}
+
+#[test]
+fn depfile_is_required_after_every_successful_action() {
+    let dir = TempDir::new("depfile-errors");
+    dir.write(
+        "baursak.lua",
+        r#"
+task("build", {
+    cache = { depfile = "deps.d" },
+    run = function()
+        if fs.exists("rule") then fs.write("deps.d", fs.read("rule")) end
+        if fs.exists("fail") then error("failed action") end
+    end,
+})
+"#,
+    );
+    let fail = || {
+        let out = bk_in(dir.path(), &["--rerun", "build"]);
+        assert!(!out.status.success());
+        stderr(&out)
+    };
+
+    assert!(fail().contains("deps.d"));
+    dir.write("rule", "broken");
+    assert!(fail().contains("expected target"));
+    dir.write("rule", "out: rule");
+    assert!(!cached(&dir, &["build"]));
+    assert!(cached(&dir, &["build"]));
+
+    dir.write("fail", "");
+    assert!(fail().contains("failed action"));
+    fs::remove_file(dir.path().join("fail")).unwrap();
+    assert!(!cached(&dir, &["build"]));
+    fs::remove_file(dir.path().join("rule")).unwrap();
+    assert!(fail().contains("not updated"));
+}
+
+#[test]
+fn shared_shell_depfile_invalidates_both_parents() {
+    let dir = TempDir::new("shared-depfile");
+    dir.write(
+        "baursak.lua",
+        r#"
+task("gen", { cache = {depfile = "gen.d"}, run = "echo out: header > gen.d" })
+for _, name in ipairs({"a", "b"}) do
+    task(name, {depends = {"gen"}, cache = {inputs = {"baursak.lua"}}, run = "echo parent"})
+end
+task("both", {depends = {"a", "b"}})
+"#,
+    );
+    dir.write("header", "first");
+    assert_eq!(invoke(&dir, &["both"], None).matches("[cached]").count(), 0);
+    assert_eq!(invoke(&dir, &["both"], None).matches("[cached]").count(), 3);
+    dir.write("header", "second");
+    assert!(!cached(&dir, &["both"]));
+}
