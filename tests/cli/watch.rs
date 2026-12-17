@@ -502,3 +502,40 @@ task("dev", {
     watch.wait_for(&dir, "log", "Watching for changes");
     assert!(dir.path().join("restarted").exists());
 }
+
+#[test]
+fn reload_rebuilds_cached_lua_while_cached_child_waits_for_messages() {
+    let dir = TempDir::new("reload-lock");
+    dir.write("input", "a");
+    dir.write(
+        "baursak.lua",
+        r#"
+task("build", {
+    cache={inputs={"input"}, outputs={"asset"}},
+    run=function() fs.write("asset", fs.read("input")) end,
+})
+task("worker", {
+    cache={inputs={"baursak.lua"}},
+    run=function()
+        fs.append("runs", "started ")
+        fs.append("runs", receive())
+    end,
+})
+task("dev", {
+    depends={"build"},
+    watch={on_reload=function(h, changed)
+        if changed.build then h:send("reload") end
+    end},
+    run=function()
+        local worker = run("worker", nil, {async=true})
+        worker:send(receive())
+        worker:wait()
+    end,
+})
+"#,
+    );
+    let mut watch = Watcher::start(&dir, &["dev"]);
+    watch.wait_for(&dir, "runs", "started ");
+    dir.write("input", "bb");
+    watch.wait_for(&dir, "runs", "started reload");
+}

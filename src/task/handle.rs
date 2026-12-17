@@ -24,7 +24,6 @@ tokio::task_local! {
 struct Family {
     children: Vec<Arc<Mutex<Job>>>,
     inbox: Option<Inbox>,
-    exited: bool,
 }
 
 struct Job {
@@ -33,6 +32,7 @@ struct Job {
     future: Option<BoxFuture<'static, Result<Value>>>,
     result: Option<Result<Value>>,
     observed: bool,
+    exit_pending: bool,
 }
 
 #[derive(Clone)]
@@ -49,6 +49,7 @@ impl Job {
         self.future = Some(Box::pin(process::managed((self.action)(inbox))));
         self.result = None;
         self.observed = false;
+        self.exit_pending = false;
     }
 }
 
@@ -62,6 +63,7 @@ pub fn start(
         future: None,
         result: None,
         observed: false,
+        exit_pending: false,
     };
     job.start(pipe);
 
@@ -95,6 +97,7 @@ impl Handle {
                 return Poll::Pending;
             };
             job.observed = true;
+            job.exit_pending = false;
             Poll::Ready(result)
         })
         .await
@@ -158,26 +161,31 @@ pub async fn receive(lua: Lua, (): ()) -> Result<Option<mlua::LuaString>> {
     poll_fn(|cx| {
         FAMILY.with(|family| {
             let mut family = family.borrow_mut();
-            if let Some(inbox) = &mut family.inbox {
-                if let Poll::Ready(Some(message)) = inbox.poll_recv(cx) {
-                    return Poll::Ready(lua.create_string(message).map(Some));
-                }
-            } else if !family
-                .children
-                .iter()
-                .any(|job| job.lock().unwrap().result.is_none())
-                && !family.exited
-            {
-                return Poll::Ready(Err(Error::runtime(
-                    "receive requires a sender or running child",
-                )));
+            // Latch completion across the last is_running() check. A wait
+            // consumes that child's notification, so it cannot hide a later message.
+            let mut running = false;
+            let mut exited = false;
+            for child in &family.children {
+                let mut child = child.lock().unwrap();
+                running |= child.result.is_none();
+                exited |= std::mem::take(&mut child.exit_pending);
             }
-
-            // Latch completion even if it races the last is_running() check.
-            if std::mem::take(&mut family.exited) {
+            if exited {
                 return Poll::Ready(Ok(None));
             }
-            Poll::Pending
+
+            if let Some(inbox) = &mut family.inbox {
+                return inbox
+                    .poll_recv(cx)
+                    .map(|message| message.map(|bytes| lua.create_string(bytes)).transpose());
+            }
+            if running {
+                Poll::Pending
+            } else {
+                Poll::Ready(Err(Error::runtime(
+                    "receive requires a sender or running child",
+                )))
+            }
         })
     })
     .await
@@ -185,6 +193,7 @@ pub async fn receive(lua: Lua, (): ()) -> Result<Option<mlua::LuaString>> {
 
 pub async fn forward(mut inbox: Inbox, mut stdin: ChildStdin) {
     while let Some(bytes) = inbox.recv().await {
+        Scope::record(None);
         if stdin.write_all(&bytes).await.is_err() {
             break;
         }
@@ -196,7 +205,7 @@ pub async fn scope<T>(inbox: Option<Inbox>, action: impl Future<Output = Result<
         inbox,
         ..Family::default()
     };
-    FAMILY
+    let result = FAMILY
         .scope(RefCell::new(family), async {
             tokio::pin!(action);
             let mut output = None;
@@ -218,8 +227,9 @@ pub async fn scope<T>(inbox: Option<Inbox>, action: impl Future<Output = Result<
                                 running = true;
                             }
                             Poll::Ready(result) => {
-                                child.lock().unwrap().result = Some(result);
-                                FAMILY.with(|family| family.borrow_mut().exited = true);
+                                let mut job = child.lock().unwrap();
+                                job.result = Some(result);
+                                job.exit_pending = true;
                                 cx.waker().wake_by_ref();
                             }
                         }
@@ -241,5 +251,11 @@ pub async fn scope<T>(inbox: Option<Inbox>, action: impl Future<Output = Result<
             })
             .await
         })
-        .await
+        .await;
+
+    // A caller can catch this error and keep running indefinitely.
+    if result.is_err() {
+        process::reap().await?;
+    }
+    result
 }

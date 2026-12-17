@@ -222,6 +222,7 @@ impl Snapshot {
                 && let Ok(task) = resolve_alias(task, &file.tasks)
             {
                 crate::watch::task(file, &task, stack);
+                crate::watch::outputs(&task.name, &call.snapshot.outputs);
                 stack.push(task.name.clone());
                 call.snapshot.watch(file, stack);
                 stack.pop();

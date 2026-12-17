@@ -5,7 +5,14 @@ mod reload;
 
 pub use config::Config;
 
-use std::{cell::RefCell, collections::HashSet, io, path::Path, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use tokio::{sync::mpsc, time::sleep};
 
@@ -13,7 +20,7 @@ use crate::{
     Cli,
     errors::{BaursakError, RunError},
     task::{LiveRoot, Task, TaskArgs, resolve_alias},
-    taskfile::Taskfile,
+    taskfile::{LuaLock, Taskfile},
     workspace::Workspace,
 };
 use paths::Paths;
@@ -30,6 +37,7 @@ struct Changes {
 // parallel dependencies share this scope, just like the normal task runner.
 struct Session {
     paths: Paths,
+    lua_locks: HashMap<PathBuf, LuaLock>,
     events: mpsc::Sender<()>,
     root: Option<String>,
     force_restart: bool,
@@ -52,6 +60,21 @@ fn register(f: impl FnOnce(&mut Session) -> io::Result<()>) {
             let _ = session.errors.try_send(error);
         }
     });
+}
+
+// Both VMs belong to this process. A cached Lua child waiting for reload
+// messages must not hold the next build out of the directory-wide lock.
+pub fn lua_lock(directory: &Path) -> LuaLock {
+    SESSION
+        .try_with(|session| {
+            session
+                .borrow_mut()
+                .lua_locks
+                .entry(directory.to_owned())
+                .or_default()
+                .clone()
+        })
+        .unwrap_or_default()
 }
 
 pub fn file(path: &Path) {
@@ -207,6 +230,7 @@ pub async fn run(cli: &Cli) -> Result<(), BaursakError> {
 
         let session = Session {
             paths: Paths::new(tx.clone()).map_err(watch_error)?,
+            lua_locks: HashMap::new(),
             events: tx,
             root: None,
             force_restart: true,

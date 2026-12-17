@@ -15,9 +15,11 @@ use crate::{
     task::{self, TaskMap},
 };
 
+pub(crate) type LuaLock = Arc<tokio::sync::Mutex<Weak<std::fs::File>>>;
+
 pub struct Taskfile {
     pub shared: task::Shared,
-    pub lua_lock: tokio::sync::Mutex<Weak<std::fs::File>>,
+    pub lua_lock: LuaLock,
     pub lua: Lua,
     pub path: PathBuf,
     pub dotenv: Mutex<Option<PathBuf>>,
@@ -50,7 +52,7 @@ impl Taskfile {
 
         let taskfile = Arc::new(Self {
             shared: task::Shared::default(),
-            lua_lock: Default::default(),
+            lua_lock: crate::watch::lua_lock(&directory),
             lua: Lua::new(),
             path,
             dotenv: Mutex::default(),
