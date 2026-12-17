@@ -346,7 +346,14 @@ task("top", {
     dir.write("src", "first");
 
     let run = invoke(&dir, &["top"], None);
-    assert_eq!(run.matches("[cached] gen").count(), 1);
+    assert!(!run.contains("[cached] gen"));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("product"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
     assert!(!run.contains("[cached] top"));
     assert!(invoke(&dir, &["top"], None).contains("[cached] top"));
 

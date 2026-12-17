@@ -1,5 +1,8 @@
 mod args;
 mod execute;
+mod shared;
+
+pub(crate) use shared::Shared;
 
 pub use args::{Argument, ResolvedArgs, TaskArgs};
 

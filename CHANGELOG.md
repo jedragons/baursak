@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Changed
 
+- Shared `depends` tasks run once per invocation with equivalent arguments and environment, even with `--rerun`. Explicit Lua `run()` calls remain separate.
 - Task definitions reject unknown fields and leave the caller's Lua table intact.
 - `bk --definitions` generates LuaLS definitions without loading or running a taskfile.
 - `working_dir`, dotenv files, cache inputs and outputs, and watch patterns accept both strings and `fs.path()` values.

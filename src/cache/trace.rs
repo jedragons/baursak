@@ -5,6 +5,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     env, io,
+    sync::Arc,
 };
 
 use serde::{Deserialize, Serialize};
@@ -90,20 +91,20 @@ pub(super) fn record_module(lua: &mlua::Lua, module: Option<Module>) {
     }
 }
 
-#[derive(Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Trace {
     pub calls: Vec<Call>,
     modules: Vec<Module>,
 }
 
-#[derive(PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Call {
     target: String,
     invocation: Invocation,
-    snapshot: Snapshot,
+    snapshot: Arc<Snapshot>,
 }
 
-#[derive(PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Invocation {
     args: String,
     variables: Vec<String>,
@@ -121,7 +122,7 @@ impl Invocation {
         Call {
             target,
             invocation: self,
-            snapshot,
+            snapshot: Arc::new(snapshot),
         }
     }
 
@@ -226,6 +227,18 @@ impl Trace {
 }
 
 impl Call {
+    // Every parent still records its own alias and watches dynamic children.
+    pub fn reuse(&self, file: &Taskfile, target: String) -> Self {
+        if crate::watch::active() {
+            self.snapshot.watch(file, &mut Scope::stack());
+        }
+
+        Self {
+            target,
+            ..self.clone()
+        }
+    }
+
     fn same_result(&self, other: &Self) -> bool {
         let (a, b) = (&self.snapshot, &other.snapshot);
         self.target == other.target
@@ -251,7 +264,7 @@ impl Call {
             return Ok(false);
         };
 
-        let old = &mut self.snapshot;
+        let old = Arc::make_mut(&mut self.snapshot);
         let env = EnvironmentAdditions::load(file, &task.dotenv)?;
         if self.invocation.fingerprint(file, &task, &env).as_ref() != Some(&old.fingerprint) {
             return Ok(false);

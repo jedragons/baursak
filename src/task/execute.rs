@@ -12,6 +12,7 @@ use crate::{
 
 // Resolve the full declared dependency tree before starting any sibling.
 struct PreparedTask {
+    dependency: bool,
     task: Arc<Task>,
     target: String,
     args: ResolvedArgs,
@@ -22,7 +23,7 @@ impl PreparedTask {
     fn new(
         task: Arc<Task>,
         tasks: &TaskMap,
-        args: TaskArgs,
+        args: Option<TaskArgs>,
         target: String,
         stack: &mut Vec<String>,
     ) -> Result<Self, RunError> {
@@ -32,7 +33,8 @@ impl PreparedTask {
             return Err(RunError::DependencyCycle(stack.join(" -> ")));
         }
 
-        let args = args.resolve(&task)?;
+        let dependency = args.is_none();
+        let args = args.unwrap_or_default().resolve(&task)?;
         stack.push(task.name.clone());
         let mut depends = Vec::new();
         for name in &task.depends {
@@ -42,17 +44,12 @@ impl PreparedTask {
                     task: task.name.clone(),
                     search: name.clone(),
                 })?;
-            depends.push(Self::new(
-                child,
-                tasks,
-                TaskArgs::default(),
-                name.clone(),
-                stack,
-            )?);
+            depends.push(Self::new(child, tasks, None, name.clone(), stack)?);
         }
         stack.pop();
 
         Ok(Self {
+            dependency,
             task,
             target,
             args,
@@ -75,21 +72,48 @@ impl PreparedTask {
     }
 
     async fn run_scoped(self, file: &Arc<Taskfile>) -> Result<Option<Call>, RunError> {
-        let Self {
-            task,
-            args,
-            depends,
-            target,
-        } = self;
+        // A later parent may need a trace even if the first parent is uncached.
+        if self.dependency {
+            ACTIVE.with(|s| *s.trace.borrow_mut() = Some(Trace::default()));
+        }
 
-        let (locked, tracked) = ACTIVE.with(|s| (s.locked.get(), s.trace.borrow().is_some()));
-        let depends = Self::dependencies(file, depends, locked).await?;
-
+        let locked = ACTIVE.with(|s| s.locked.get());
+        let depends = Self::dependencies(file, self.depends, locked).await?;
+        let task = self.task;
         let env =
             EnvironmentAdditions::load(file, &task.dotenv).map_err(|error| RunError::Dotenv {
                 task: task.name.clone(),
                 error,
             })?;
+
+        let cached_lua = task.cache.is_some() && matches!(task.run, TaskAction::Function(_));
+        let context = self.dependency.then(|| (self.args.clone(), env.clone()));
+        let action = Self::run_action(
+            task.clone(),
+            file,
+            self.args,
+            self.target.clone(),
+            env,
+            depends,
+        );
+        if self.dependency || cached_lua {
+            file.shared
+                .run(file, &task.name, self.target, context, action)
+                .await
+        } else {
+            action.await
+        }
+    }
+
+    async fn run_action(
+        task: Arc<Task>,
+        file: &Arc<Taskfile>,
+        args: ResolvedArgs,
+        target: String,
+        env: EnvironmentAdditions,
+        depends: Option<Vec<Call>>,
+    ) -> Result<Option<Call>, RunError> {
+        let (locked, tracked) = ACTIVE.with(|s| (s.locked.get(), s.trace.borrow().is_some()));
 
         let variables = Variables {
             args: &args,
@@ -206,7 +230,7 @@ impl Task {
         target: String,
     ) -> Result<Option<Call>, RunError> {
         let mut stack = Scope::stack();
-        let prepared = PreparedTask::new(self, &file.tasks, args, target, &mut stack)?;
+        let prepared = PreparedTask::new(self, &file.tasks, Some(args), target, &mut stack)?;
 
         if watch::active() {
             prepared.watch(file, &mut stack);
