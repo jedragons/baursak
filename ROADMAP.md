@@ -26,8 +26,15 @@
 - [ ] Validate task arguments (unknown and missing required args)
 - [ ] Make `sh` more convenient to use
 - [ ] Write documentation for common use cases
-- [ ] Builtin filesystem functions
-- [ ] Workspace support (design TBD)
+- [ ] Watch mode: rerun tasks when their inputs change
+- [ ] Builtin filesystem and path helpers
+- [ ] Run shared dependencies once per invocation for equivalent arguments and context
+- [ ] Capture command output in Lua
+- [ ] JSON encoding and decoding
+- [ ] Cache diagnostics and task timings
+- [ ] Discover dependencies dynamically via depfiles
+- [ ] Clean up stale generated outputs
+- [ ] Background processes and hot reload
 
 ## Future
 
@@ -36,7 +43,7 @@
 - [ ] Shell completions
 - [ ] Prefix output of parallel tasks with the task name
 - [ ] Make shell configurable globally and per task
-- [ ] Watch mode: rerun tasks when their inputs change
+- [ ] Workspace support (design TBD)
 - [ ] Call tasks from parent configs
 - [ ] Variadic arguments
 - [ ] Generate API documentation using lua-language-server
