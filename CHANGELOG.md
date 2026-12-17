@@ -12,10 +12,12 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - Shared `depends` tasks run once per invocation with equivalent arguments and environment, even with `--rerun`. Explicit Lua `run()` calls remain separate.
 - Task definitions reject unknown fields and leave the caller's Lua table intact.
 - `bk --definitions` generates LuaLS definitions without loading or running a taskfile.
-- `working_dir`, dotenv files, cache inputs and outputs, and watch patterns accept both strings and `fs.path()` values.
+- Lua, native modules and tasks share the taskfile root as the process working directory. Replace `working_dir` with `sh(cmd, {cwd = "sub"})` for individual commands.
+- Dotenv files, cache inputs and outputs, and watch patterns accept both strings and `fs.path()` values.
 
 ### Added
 
+- Load Lua 5.5 C modules with `require` from `baursak/native/` or `.baursak/native/`. An optional `native/build.lua` returns one task to run with normal caching before taskfile evaluation.
 - Use `watch.on_reload(handle, changed)` to keep a shell or Lua task running while dependencies rebuild, then send a message or restart it.
 - Start concurrent children with `sh(command, {async=true})` or `run(name, args, {async=true})`. Use the returned handle to wait, stop, restart or send messages.
 - Set `cache.depfile` to a Make-style file written by a shell or Lua action to track and watch discovered prerequisites alongside `cache.inputs`.
@@ -31,7 +33,6 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - Loading Lua task definition files
 - Basic shell tasks
 - Basic function tasks
-- Lua runs with only the safe standard libraries loaded
 - Task dependencies with parallel execution
 - LuaLS definition file generation
 - `sh` function that runs command in shell
@@ -40,16 +41,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - `has_cmd` and `assert_cmd` for checking if command is available
 - Discovery of parent configs
 - Support for `baursak.lua`, `.baursak.lua`, `baursak/tasks.lua`, `.baursak/tasks.lua`
-- Tasks run in the directory of the file that defines them
 - Shell commands are printed before execution
 - Errors and diagnostics
-- `working_dir` task field that overrides the directory a task runs its commands in; relative paths are resolved against the config file's directory
 - `sh` accepts a list of arguments and runs the program directly, without a shell
 - Commands terminated by a signal are reported as failures
 - Shell commands run in a detected shell: `SHELL`, then `BAURSAK_SHELL`, then `sh`/`bash`/`zsh` in `PATH`, then conventional locations
 - On Windows, Git Bash, MSYS2 and Cygwin are preferred, with PowerShell and cmd as a last resort
-- Relative paths passed to `io.open`, `io.lines`, `io.input`, `io.output`, `os.remove` and `os.rename` are resolved against the task's working directory
-- `io.popen` and `os.execute` run commands in the detected shell, in the task's working directory
+- `io.popen` and `os.execute` run commands in the detected shell, in the taskfile root
 - Lua modules can be `require`-d from `baursak/` and `.baursak/` directories (and the taskfile's own directory) across the current and ancestor directories
 - Private tasks via `private = true` or a leading `_` in the task name (`private = false` overrides `_`): hidden from `--list`, skipped as the default task, and only callable via `depends` or `run()`
 - Task descriptions in `--list`, defined via the `description` task field or `---` Lua doc comments directly above `task(...)` (first non-empty line, aligned with `#`)

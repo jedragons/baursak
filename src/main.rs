@@ -95,10 +95,17 @@ async fn main() -> ExitCode {
 }
 
 async fn run_main() -> Result<(), BaursakError> {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
 
     std::env::set_current_dir(&cli.directory)
         .map_err(|e| BaursakError::io(e, format!("could not cd into {:?}", cli.directory)))?;
+
+    // Reload from the original discovery root even after entering a taskfile directory.
+    cli.directory =
+        std::env::current_dir().map_err(|e| BaursakError::io(e, "current directory"))?;
+    if let Some(file) = &mut cli.file {
+        *file = cli.directory.join(&*file);
+    }
 
     // Keep the large execution futures off the main stack. Lua callbacks
     // such as JSON encoding need room to recurse on Windows debug builds.
@@ -107,7 +114,7 @@ async fn run_main() -> Result<(), BaursakError> {
     }
 
     if cli.subcommand.dump {
-        let contents = Workspace::read_current_file(cli.file.as_deref()).await?;
+        let contents = Workspace::read_current_file(&cli).await?;
         print!("{contents}");
         return Ok(());
     }
@@ -127,11 +134,11 @@ async fn run_main() -> Result<(), BaursakError> {
 }
 
 async fn execute(cli: &Cli) -> Result<(), BaursakError> {
-    let workspace = Workspace::load(cli.file.as_deref(), cli.options).await?;
+    let workspace = Workspace::load(cli, false).await?;
     if cli.subcommand.list {
         list_tasks(&workspace);
     } else {
-        workspace.run(cli.task.as_deref(), &cli.args).await?;
+        workspace.run(&cli.args).await?;
     }
 
     Ok(())
@@ -156,9 +163,7 @@ fn list_tasks(workspace: &Workspace) {
     println!("Available tasks:");
 
     let entries: Vec<(String, Option<String>)> = workspace
-        .taskfiles
-        .first()
-        .expect("Workspace should be loaded with at least one taskfile")
+        .file
         .tasks
         .public_tasks()
         .into_iter()

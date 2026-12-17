@@ -192,15 +192,14 @@ fn invalid_watch_settings_are_rejected_on_load() {
 }
 
 #[test]
-fn watches_a_new_directory_under_the_task_working_dir() {
+fn watches_a_new_directory_under_the_taskfile_root() {
     let dir = TempDir::new("watch-new-directory");
     dir.write("app/placeholder", "");
     dir.write(
         "baursak.lua",
         r#"
 task("build", {
-    working_dir = fs.path("app"),
-    watch = { patterns = { fs.path("src") / "**/*.lua" } },
+    watch = { patterns = { fs.path("app/src") / "**/*.lua" } },
     run = function()
         local log = assert(io.open("runs", "a"))
         log:write("x")
@@ -215,7 +214,7 @@ task("dev", { depends = { "build" } })
     fs::create_dir(dir.path().join("app/src")).unwrap();
     sleep(Duration::from_millis(450));
     dir.write("app/src/sprite.lua", "return 42");
-    watch.wait_for(&dir, "app/runs", "xx");
+    watch.wait_for(&dir, "runs", "xx");
 }
 
 #[cfg(unix)]
@@ -538,4 +537,34 @@ task("dev", {
     watch.wait_for(&dir, "runs", "started ");
     dir.write("input", "bb");
     watch.wait_for(&dir, "runs", "started reload");
+}
+
+#[test]
+fn reload_checks_native_build_before_the_explicit_taskfile_from_a_subfolder() {
+    let dir = TempDir::new("watch-native");
+    dir.write("project/sub/placeholder", "");
+    dir.write("project/source", "one");
+    dir.write(
+        "project/baursak/native/build.lua",
+        r#"
+return {
+    cache = {inputs = {"source"}, outputs = {"built"}},
+    run = function() fs.write("built", fs.read("source")) end,
+}
+"#,
+    );
+    dir.write(
+        "project/baursak/tasks.lua",
+        r#"
+local built = assert(io.open("built")):read("a")
+task("show", function() fs.append("runs", built) end)
+"#,
+    );
+    let mut watch = Watcher::start(
+        &dir,
+        &["-d", "project/sub", "-f", "../baursak/tasks.lua", "show"],
+    );
+    watch.wait_for(&dir, "project/runs", "one");
+    dir.write("project/source", "two!");
+    watch.wait_for(&dir, "project/runs", "onetwo!");
 }

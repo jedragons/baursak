@@ -584,3 +584,6 @@ mod json;
 
 #[path = "cli/handles.rs"]
 mod handles;
+
+#[path = "cli/native.rs"]
+mod native;

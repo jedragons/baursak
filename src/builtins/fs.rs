@@ -20,7 +20,7 @@ pub(super) fn library(lua: &Lua) -> Result<Table> {
     fs.set("path", lua.create_function(|_, path: LuaPath| Ok(path))?)?;
     fs.set(
         "cwd",
-        lua.create_function(|lua, ()| Ok(LuaPath(Taskfile::get(lua).working_dir())))?,
+        lua.create_function(|lua, ()| Ok(LuaPath(Taskfile::get(lua).directory.clone())))?,
     )?;
     fs.set(
         "glob",
@@ -186,7 +186,7 @@ fn remove(lua: &Lua, (p, opts): (LuaPath, Option<Table>)) -> Result<()> {
 
     if meta.is_dir() {
         if opts.recursive {
-            let cwd = Taskfile::get(lua).working_dir();
+            let cwd = Taskfile::get(lua).directory.clone();
             let target = at(&path, path.canonicalize())?;
             if p.0.file_name().is_none() || at(&cwd, cwd.canonicalize())?.starts_with(target) {
                 return Err(Error::runtime(

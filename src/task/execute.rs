@@ -346,7 +346,7 @@ impl Task {
             println!("$ {original_cmd}");
         }
 
-        let code = shell::run_cmd(cmd, &self.working_dir, env, inbox)
+        let code = shell::run_cmd(cmd, env, inbox)
             .await
             .map_err(|error| RunError::Shell {
                 task: self.name.clone(),
@@ -470,7 +470,7 @@ impl LiveRoot {
     pub fn differs(&self, other: &Self) -> bool {
         self.file.path != other.file.path
             || self.task.name != other.task.name
-            || self.task.working_dir != other.task.working_dir
+            || self.file.directory != other.file.directory
             || self.args != other.args
             || self.env != other.env
             || self.command != other.command

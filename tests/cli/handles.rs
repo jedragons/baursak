@@ -10,20 +10,20 @@ fn concurrent_lua_children_keep_arguments_context_and_messages() {
         "baursak.lua",
         r#"
 task("first", {
-    cache={inputs={".env"}, outputs={"out"}},
-    args={"async"}, working_dir="first", dotenv="first/.env",
+    cache={inputs={"first/.env"}, outputs={"first/out"}},
+    args={"async"}, dotenv="first/.env",
     run=function(args)
         assert(args.async == "named")
         local msg = receive()
         assert(os.getenv("BK_ASYNC") == "one")
-        fs.write("out", msg)
+        fs.write("first/out", msg)
     end,
 })
 task("second", {
-    working_dir="second", dotenv="second/.env",
+    dotenv="second/.env",
     run=function()
         assert(os.getenv("BK_ASYNC") == "two")
-        fs.write("out", "two")
+        fs.write("second/out", "two")
     end,
 })
 task("parent", {

@@ -118,11 +118,11 @@ impl Config {
             _lock: lock,
             explain_task: taskfile.options.explain.then(|| task.name.clone()),
             path,
-            cwd: task.working_dir.clone(),
+            cwd: taskfile.directory.clone(),
             depfile: self
                 .depfile
                 .as_ref()
-                .map(|p| Depfile::new(task.working_dir.join(p))),
+                .map(|p| Depfile::new(taskfile.directory.join(p))),
             inputs: Patterns::new(&self.inputs)?,
             outputs: Patterns::new(&self.outputs)?,
             mode: self.hash,

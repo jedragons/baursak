@@ -41,7 +41,7 @@ fn doc_comment_for_caller(lua: &Lua, taskfile: &Taskfile) -> Option<String> {
 fn task(lua: &Lua, (name, task): (String, Value)) -> Result<()> {
     let taskfile = Taskfile::get(lua);
     let doc_comment = doc_comment_for_caller(lua, &taskfile);
-    let task = Task::from_lua(task, lua, name, taskfile.directory.clone(), doc_comment)?;
+    let task = Task::from_lua(task, lua, name, doc_comment)?;
     taskfile.tasks.insert(task);
     Ok(())
 }
@@ -49,7 +49,7 @@ fn task(lua: &Lua, (name, task): (String, Value)) -> Result<()> {
 fn alias(lua: &Lua, (name, target): (String, String)) -> Result<()> {
     let taskfile = Taskfile::get(lua);
     let doc_comment = doc_comment_for_caller(lua, &taskfile);
-    let task = Task::new_alias(name, target, taskfile.directory.clone(), doc_comment)?;
+    let task = Task::new_alias(name, target, doc_comment)?;
     taskfile.tasks.insert(task);
     Ok(())
 }

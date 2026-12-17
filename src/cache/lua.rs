@@ -11,21 +11,25 @@ use super::digest;
 #[derive(Default)]
 pub(crate) struct Builtins {
     // Keep references alive so Lua cannot recycle an identity after reassignment.
-    known: HashMap<usize, (usize, Value)>,
+    known: HashMap<usize, (Vec<u8>, Value)>,
     searchers: Vec<Function>,
 }
 
 impl Builtins {
     pub fn capture(lua: &Lua) -> mlua::Result<Self> {
         let mut builtins = Self::default();
-        builtins.visit(Value::Table(lua.globals()))?;
+        builtins.visit(Value::Table(lua.globals()), b"", &mut 0)?;
 
         let package: Table = lua.globals().raw_get("package")?;
         builtins.searchers = package.raw_get("searchers")?;
         Ok(builtins)
     }
 
-    fn visit(&mut self, value: Value) -> mlua::Result<()> {
+    fn known_table(&self, table: &Table) -> bool {
+        self.known.contains_key(&(table.to_pointer() as usize))
+    }
+
+    fn visit(&mut self, value: Value, origin: &[u8], index: &mut usize) -> mlua::Result<()> {
         if !matches!(
             value,
             Value::Table(_) | Value::Function(_) | Value::UserData(_)
@@ -37,11 +41,22 @@ impl Builtins {
         if self.known.contains_key(&id) {
             return Ok(());
         }
-        self.known.insert(id, (self.known.len(), value.clone()));
+
+        // Native functions have no Lua bytecode. Identify exports by their
+        // library digest and position in a deterministic walk of the module.
+        let mut key = origin.to_vec();
+        key.extend(index.to_le_bytes());
+        *index += 1;
+        self.known.insert(id, (key, value.clone()));
 
         if let Value::Table(table) = value {
+            if !origin.is_empty()
+                && let Some(mt) = table.metatable()
+            {
+                self.visit(Value::Table(mt), origin, index)?;
+            }
             for (_, child) in entries(&table)? {
-                self.visit(child)?;
+                self.visit(child, origin, index)?;
             }
         }
         Ok(())
@@ -119,7 +134,7 @@ impl Graph<'_> {
         if !matches!(value, Value::Table(_))
             && let Some((index, _)) = self.builtins.known.get(&id)
         {
-            self.field(b'b', &index.to_le_bytes());
+            self.field(b'b', index);
             return Some(());
         }
 
@@ -139,6 +154,12 @@ impl Graph<'_> {
                 let tag = match table.metatable() {
                     None => b't',
                     Some(mt) if mt == self.lua.array_metatable() => b'a',
+                    Some(mt)
+                        if self.builtins.known_table(&table) && self.builtins.known_table(&mt) =>
+                    {
+                        self.visit(Value::Table(mt), depth + 1)?;
+                        b'm'
+                    }
                     _ => return None,
                 };
                 let entries = entries(&table).ok()?;
@@ -199,13 +220,15 @@ impl Graph<'_> {
 pub(crate) struct Module {
     name: String,
     signature: String,
+    #[serde(default)]
+    native: bool,
 }
 
 impl Module {
-    fn resolve(lua: &Lua, name: &str) -> Option<PathBuf> {
+    fn resolve(lua: &Lua, name: &str) -> Option<(PathBuf, bool)> {
         let package: Table = lua.globals().raw_get("package").ok()?;
 
-        // Reproduce only standard Lua file search. Custom loaders, preloads,
+        // Reproduce only standard Lua and C file search. Custom loaders, preloads,
         // and metatables may resolve names using arbitrary code.
         let builtins = lua.app_data_ref::<Builtins>()?;
         let searchers: Table = package.raw_get("searchers").ok()?;
@@ -226,26 +249,40 @@ impl Module {
             }
         }
 
-        let path: String = package.raw_get("path").ok()?;
-        let stem = name.replace('.', std::path::MAIN_SEPARATOR_STR);
-        path.split(';')
-            .map(|p| PathBuf::from(p.replace('?', &stem)))
-            .find(|p| p.is_file())
+        let search = |field: &str, name: &str| {
+            let path: String = package.raw_get(field).ok()?;
+            let stem = name.replace('.', std::path::MAIN_SEPARATOR_STR);
+            path.split(';')
+                .map(|p| PathBuf::from(p.replace('?', &stem)))
+                .find(|p| p.is_file())
+        };
+
+        if let Some(path) = search("path", name) {
+            return Some((path, false));
+        }
+
+        // Lua's final searcher also tries the root library of a dotted name.
+        let path = search("cpath", name).or_else(|| search("cpath", name.split_once('.')?.0))?;
+        Some((path, true))
     }
 
     pub fn watch(&self, lua: &Lua) {
-        if let Some(path) = Self::resolve(lua, &self.name) {
+        if let Some((path, _)) = Self::resolve(lua, &self.name) {
             crate::watch::file(&path);
         }
     }
 
     fn read(lua: &Lua, name: String) -> Option<Self> {
-        let file = Self::resolve(lua, &name)?;
+        let (file, native) = Self::resolve(lua, &name)?;
         crate::watch::file(&file);
 
         let contents = fs::read(&file).ok()?;
         let signature = digest((file, blake3::hash(&contents).as_bytes())).ok()?;
-        Some(Self { name, signature })
+        Some(Self {
+            name,
+            signature,
+            native,
+        })
     }
 
     pub fn unchanged(&self, lua: &Lua) -> bool {
@@ -260,20 +297,44 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     globals.raw_set(
         "require",
         lua.create_function(move |lua, args: mlua::MultiValue| {
-            if !crate::watch::active()
+            let untracked = !crate::watch::active()
                 && super::ACTIVE
                     .try_with(|s| s.trace.borrow().is_none())
-                    .unwrap_or(false)
-            {
-                return require.call::<mlua::MultiValue>(args);
-            }
+                    .unwrap_or(false);
 
-            let module = args
+            let name = args
                 .front()
                 .and_then(Value::as_string)
                 .and_then(|s| s.to_str().ok())
-                .and_then(|s| Module::read(lua, s.to_owned()));
+                .map(|s| s.to_owned());
+            let mut module = if untracked {
+                None
+            } else {
+                name.as_ref()
+                    .and_then(|name| Module::read(lua, name.clone()))
+            };
             let result = require.call::<mlua::MultiValue>(args);
+            if untracked && matches!(&result, Ok(values) if values.len() == 2) {
+                module = name.and_then(|name| Module::read(lua, name));
+            }
+
+            // Lua returns loader data only on the first successful require.
+            // Values supplied directly in package.loaded are not native exports.
+            if let Some(module) = &module
+                && module.native
+                && let Ok(values) = &result
+                && values.len() == 2
+            {
+                lua.app_data_mut::<Builtins>()
+                    .unwrap()
+                    .visit(values[0].clone(), module.signature.as_bytes(), &mut 0)
+                    .ok();
+            }
+
+            // A later cached sibling can capture exports first loaded here.
+            if untracked {
+                return result;
+            }
 
             // An opaque export cannot be inspected on a subsequent hit.
             let module = module.filter(|_| {

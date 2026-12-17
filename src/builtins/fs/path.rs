@@ -53,7 +53,7 @@ impl LuaPath {
     }
 
     pub(super) fn absolute(&self, lua: &Lua) -> PathBuf {
-        Taskfile::get(lua).working_dir().join(&self.0)
+        Taskfile::get(lua).directory.join(&self.0)
     }
 
     fn from_part(part: &Path) -> Self {

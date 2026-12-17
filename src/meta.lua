@@ -2,7 +2,7 @@
 
 ---@class TaskCache
 ---@field inputs? PathLike[] Relative file globs. Prefix exclusions with !.
----@field depfile? PathLike Make-style dependency file refreshed by the action. Relative paths use working_dir. Keep discovery inputs in inputs.
+---@field depfile? PathLike Make-style dependency file refreshed by the action. Relative paths use the taskfile root. Keep discovery inputs in inputs.
 ---@field outputs? PathLike[] Files to verify before skipping the task.
 ---@field env? string[] Exact environment variable names.
 ---@field hash? "auto"|"content" Defaults to "auto".
@@ -21,13 +21,12 @@
 ---@class Task
 ---@field watch? PathLike[]|TaskWatch Extra triggers and restart options for --watch.
 ---@field dotenv? PathLike|false Replace the taskfile default with one file or disable loading.
----@field cache? TaskCache Shell command or Lua function. Requires inputs or env.
+---@field cache? TaskCache Shell command or Lua function. Requires inputs, env or depfile.
 ---@field run string|function|nil
 ---@field description string|nil
 ---@field aliases string|string[]|nil
 ---@field depends string[]|nil
 ---@field args? (string|TaskArgument)[] Required arguments come first. Omit for unrestricted calls, or use {} to accept none.
----@field working_dir? PathLike
 ---@field public private boolean|nil
 ---@field quiet boolean|nil
 local Task = {}
@@ -81,7 +80,7 @@ function receive() end
 
 ---@class ShOptions
 ---@field async? boolean Return a TaskHandle immediately. Defaults to false.
----@field cwd? PathLike Relative to the task's working directory.
+---@field cwd? PathLike Relative to the taskfile root.
 ---@field env? table<string, string|false> Set a variable or remove it with false.
 ---@field inherit_env? boolean Inherit the process and dotenv environment. Defaults to true.
 ---@field check? boolean Raise on failure. Defaults to true. Invalid options always raise.
@@ -198,7 +197,7 @@ function json.encode(value, options) end
 ---@field missing_ok? boolean Ignore missing paths.
 
 ---An immutable path. Join components with / and use tostring() for the native spelling.
----Relative paths use the active task's working directory when accessed.
+---Relative paths use the taskfile root when accessed.
 ---@class Path
 ---@operator div(PathLike): Path
 ---@field name string

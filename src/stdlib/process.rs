@@ -20,7 +20,6 @@ use tokio::{
 use crate::{
     dotenv::EnvironmentAdditions,
     shell,
-    taskfile::Taskfile,
     watch::process::{self, Child},
 };
 
@@ -62,9 +61,7 @@ pub fn wrap(lua: &Lua, globals: &Table) -> Result<()> {
 fn shell_command(lua: &Lua, cmd: &LuaString) -> Result<Command> {
     let cmd = cmd.to_str()?;
     let env = EnvironmentAdditions::current(lua)?;
-    let mut command = shell::shell_command(&cmd, &env);
-    command.current_dir(Taskfile::get(lua).working_dir());
-    Ok(command)
+    Ok(shell::shell_command(&cmd, &env))
 }
 
 async fn execute(lua: Lua, cmd: Option<LuaString>) -> Result<MultiValue> {

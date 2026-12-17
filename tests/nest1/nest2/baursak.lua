@@ -9,7 +9,6 @@ task("pwd-nest2", {
 task("pwd-nest2-dep", {
 	run = function()
 		sh([[echo "pwd-nest2-dep"]])
-		sh([[pwd]])
+		sh([[pwd]], {cwd = ".."})
 	end,
-	working_dir = "..",
 })
