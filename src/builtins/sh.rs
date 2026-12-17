@@ -38,11 +38,13 @@ pub(super) async fn run(lua: Lua, (cmd, opts): (Value, Option<Table>)) -> Result
         Ok(status) => result.exited(status),
         Err(error) => result.error = Some(error.to_string()),
     }
+
     if opts.check
         && let Some(message) = &result.error
     {
         return Err(Error::external(format!("command {display:?} {message}")));
     }
+
     result.into_table(&lua)
 }
 
@@ -59,31 +61,17 @@ fn prepare(lua: &Lua, cmd: Value, env: &EnvironmentAdditions) -> Result<(Command
             ))
         }
         Value::Table(table) => {
-            let mut args = Vec::new();
-            for entry in table.sequence_values::<Value>() {
-                let arg = match entry? {
-                    Value::String(s) if s.as_bytes().contains(&0) => {
-                        return Err(Error::runtime("sh: argument contains NUL"));
-                    }
-                    Value::String(s) => OsString::from_lua(Value::String(s), lua)?,
-                    Value::UserData(data) => data.borrow::<LuaPath>()?.0.clone().into_os_string(),
-                    _ => return Err(Error::runtime("sh: expected string or Path arguments")),
-                };
-                args.push(arg);
-            }
-            if args.len() != table.pairs::<Value, Value>().count() {
-                return Err(Error::runtime(
-                    "sh: expected an argument list without gaps or named fields",
-                ));
-            }
+            let args = command_args(lua, table)?;
             let Some((program, rest)) = args.split_first().filter(|(p, _)| !p.is_empty()) else {
                 return Err(Error::runtime("sh: expected a program name"));
             };
+
             let display = shlex::try_join(
                 args.iter()
                     .map(|arg| env.display(arg.to_str().unwrap_or("[non-UTF8]"))),
             )
             .map_err(|_| Error::runtime("sh: argument contains NUL"))?;
+
             let mut command = Command::new(program);
             command.args(rest).envs(env.additions());
             Ok((command, display))
@@ -92,6 +80,29 @@ fn prepare(lua: &Lua, cmd: Value, env: &EnvironmentAdditions) -> Result<(Command
             "sh: expected a command string or argument list",
         )),
     }
+}
+
+fn command_args(lua: &Lua, table: Table) -> Result<Vec<OsString>> {
+    let mut args = Vec::new();
+
+    for entry in table.sequence_values::<Value>() {
+        let arg = match entry? {
+            Value::String(s) if s.as_bytes().contains(&0) => {
+                return Err(Error::runtime("sh: argument contains NUL"));
+            }
+            Value::String(s) => OsString::from_lua(Value::String(s), lua)?,
+            Value::UserData(data) => data.borrow::<LuaPath>()?.0.clone().into_os_string(),
+            _ => return Err(Error::runtime("sh: expected string or Path arguments")),
+        };
+        args.push(arg);
+    }
+
+    if args.len() != table.pairs::<Value, Value>().count() {
+        return Err(Error::runtime(
+            "sh: expected an argument list without gaps or named fields",
+        ));
+    }
+    Ok(args)
 }
 
 #[derive(Default)]
@@ -126,6 +137,7 @@ impl Outcome {
             )?;
             child.wait().await
         };
+
         let result = match opts.timeout {
             None => run.await,
             Some(limit) => match tokio::time::timeout(limit, run).await {
@@ -139,6 +151,7 @@ impl Outcome {
                 }
             },
         };
+
         if result.is_err() {
             child.terminate().await?;
         }
@@ -161,6 +174,7 @@ impl Outcome {
         result.set("code", self.code)?;
         result.set("timed_out", self.timed_out)?;
         result.set("error", self.error)?;
+
         if let Some(bytes) = self.stdout {
             result.set("stdout", lua.create_string(bytes)?)?;
         }

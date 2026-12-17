@@ -16,27 +16,30 @@ pub(super) enum Stream {
 
 pub(super) struct Redirect {
     pub file: PathBuf,
-    pub append: Option<bool>,
+    pub append: bool,
 }
 
 impl Stream {
     fn parse(lua: &Lua, name: &str, value: Value) -> Result<Self> {
         if let Value::Table(table) = value {
             let file = table.raw_get::<LuaPath>("file")?.0;
-            let mut append = None;
+            let mut append = false;
+
             for pair in table.pairs::<String, Value>() {
                 let (key, value) = pair?;
                 match key.as_str() {
                     "file" => {}
-                    "append" if name != "stdin" => append = Some(lua.from_value(value)?),
+                    "append" if name != "stdin" => append = lua.from_value(value)?,
                     "append" => {
                         return Err(Error::runtime("sh: append only applies to output files"));
                     }
                     _ => return Err(Error::runtime(format!("sh: unknown {name} option '{key}'"))),
                 }
             }
+
             return Ok(Self::File(Redirect { file, append }));
         }
+
         let mode: String = lua.from_value(value)?;
         match mode.as_str() {
             "inherit" => Ok(Self::Inherit),
@@ -95,9 +98,11 @@ impl Options {
                 _ => return Err(Error::runtime(format!("sh: unknown option '{name}'"))),
             }
         }
+
         if opts.input.is_some() && table.contains_key("stdin")? {
             return Err(Error::runtime("sh: cannot combine input and stdin"));
         }
+
         if capture {
             if table.contains_key("stdout")? || table.contains_key("stderr")? {
                 return Err(Error::runtime(
@@ -107,6 +112,7 @@ impl Options {
             opts.stdout = Stream::Capture;
             opts.stderr = Stream::Capture;
         }
+
         Ok(opts)
     }
 }
@@ -122,15 +128,18 @@ fn environment(value: Value) -> Result<BTreeMap<String, Option<String>>> {
     let Value::Table(table) = value else {
         return Err(Error::runtime("sh: env must be a table"));
     };
+
     let mut vars = BTreeMap::new();
     table.for_each(|key: Value, value: Value| {
         let Value::String(key) = key else {
             return Err(Error::runtime("sh: env keys must be strings"));
         };
+
         let name = key.to_str()?;
         if name.is_empty() || name.contains(['=', '\0']) {
             return Err(Error::runtime("sh: invalid environment variable name"));
         }
+
         let value = match value {
             Value::Boolean(false) => None,
             Value::String(s) if !s.as_bytes().contains(&0) => Some(s.to_str()?.to_owned()),
@@ -140,6 +149,7 @@ fn environment(value: Value) -> Result<BTreeMap<String, Option<String>>> {
                 ));
             }
         };
+
         vars.insert(name.to_owned(), value);
         Ok(())
     })?;

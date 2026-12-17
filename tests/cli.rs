@@ -82,6 +82,40 @@ fn has_ancestor_taskfile(mut dir: &Path) -> bool {
 }
 
 #[test]
+fn definitions_work_without_a_taskfile_in_the_selected_directory() {
+    let dir = TempDir::new("definitions");
+    fs::create_dir(dir.path().join("project")).unwrap();
+
+    let output = bk_in(dir.path(), &["-d", "project", "--definitions"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("project/meta/baursak.lua")).unwrap(),
+        include_str!("../src/meta.lua")
+    );
+    assert!(!dir.path().join("meta").exists());
+}
+
+#[test]
+fn definitions_skip_taskfile_loading_and_execution() {
+    let dir = TempDir::new("definitions-skip");
+    dir.write("baursak.lua", r#"fs.touch("ran"); error("should not run")"#);
+    dir.write("broken.lua", "invalid Lua !!!");
+
+    for args in [
+        vec!["--definitions"],
+        vec!["-f", "broken.lua", "--definitions"],
+    ] {
+        let output = bk_in(dir.path(), &args);
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        assert!(!dir.path().join("ran").exists());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("meta/baursak.lua")).unwrap(),
+            include_str!("../src/meta.lua")
+        );
+    }
+}
+
+#[test]
 fn dump_prints_discovered_and_specified_files_without_executing_lua() {
     let dir = TempDir::new("dump");
     let content = "-- marker\nerror(\"should not run\")\ntask(\"hello\", \"echo hi\")\n";
@@ -535,3 +569,6 @@ mod sh;
 
 #[path = "cli/filesystem.rs"]
 mod filesystem;
+
+#[path = "cli/registration.rs"]
+mod registration;

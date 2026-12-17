@@ -24,7 +24,7 @@ fn output_mode<'a>(
 ) -> io::Result<&'a Stream> {
     if cfg!(windows)
         && let Stream::File(path) = mode
-        && path.append == Some(true)
+        && path.append
     {
         *sink = Some(open_output(cwd, path)?);
         return Ok(&Stream::Capture);
@@ -44,6 +44,7 @@ pub(super) fn configure(command: &mut Command, cwd: &Path, opts: &Options) -> io
     let mut pipes = Pipes::default();
     let stdout = output_mode(cwd, &opts.stdout, &mut pipes.stdout_file)?;
     let stderr = output_mode(cwd, &opts.stderr, &mut pipes.stderr_file)?;
+
     if !matches!(stderr, Stream::Stdout) {
         command.stdout(output(cwd, stdout)?);
         command.stderr(output(cwd, stderr)?);
@@ -88,12 +89,11 @@ fn output(cwd: &Path, stream: &Stream) -> io::Result<Stdio> {
 }
 
 fn open_output(cwd: &Path, redirect: &Redirect) -> io::Result<File> {
-    let append = redirect.append.unwrap_or(false);
     File::options()
         .write(true)
         .create(true)
-        .append(append)
-        .truncate(!append)
+        .append(redirect.append)
+        .truncate(!redirect.append)
         .open(cwd.join(&redirect.file))
 }
 
@@ -115,6 +115,7 @@ pub(super) async fn read(
     let Some(mut pipe) = pipe else {
         return Ok(());
     };
+
     if let Some(file) = file {
         let mut file = tokio::fs::File::from_std(file);
         tokio::io::copy(&mut pipe, &mut file).await?;

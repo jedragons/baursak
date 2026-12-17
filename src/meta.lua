@@ -1,8 +1,8 @@
 ---@meta
 
 ---@class TaskCache
----@field inputs? string[] Relative file globs. Prefix exclusions with !.
----@field outputs? string[] Files to verify before skipping the task.
+---@field inputs? PathLike[] Relative file globs. Prefix exclusions with !.
+---@field outputs? PathLike[] Files to verify before skipping the task.
 ---@field env? string[] Exact environment variable names.
 ---@field hash? "auto"|"content" Defaults to "auto".
 
@@ -12,20 +12,20 @@
 ---@field default? string Used when omitted, including when the default is an empty string.
 
 ---@class TaskWatch
----@field patterns? string[] Relative globs that force execution on change.
+---@field patterns? PathLike[] Relative globs that force execution on change.
 ---@field force_restart? boolean Stop a busy invocation on change. Defaults to true.
 ---@field restart_on_exit? boolean|integer Restart a root shell task on any exit or one exit code. Defaults to false.
 
 ---@class Task
----@field watch? string[]|TaskWatch Extra triggers and restart options for --watch.
----@field dotenv? string|false Replace the taskfile default with one file or disable loading.
+---@field watch? PathLike[]|TaskWatch Extra triggers and restart options for --watch.
+---@field dotenv? PathLike|false Replace the taskfile default with one file or disable loading.
 ---@field cache? TaskCache Shell command or Lua function. Requires inputs or env.
 ---@field run string|function|nil
 ---@field description string|nil
 ---@field aliases string|string[]|nil
 ---@field depends string[]|nil
 ---@field args? (string|TaskArgument)[] Required arguments come first. Omit for unrestricted calls, or use {} to accept none.
----@field working_dir string|nil
+---@field working_dir? PathLike
 ---@field public private boolean|nil
 ---@field quiet boolean|nil
 local Task = {}
@@ -34,10 +34,10 @@ local Task = {}
 ---to all tasks, even those defined earlier. Without a call, .env is optional.
 ---Taskfile-level reads use the selection in effect at the time of the read.
 ---Inherited variables always win, including empty values.
----@param path string
+---@param path PathLike
 function dotenv(path) end
 
----Define a new task
+---Define a new task. Unknown fields raise an error. The definition table is left intact.
 ---@param name string
 ---@param definition string|Task|function
 function task(name, definition) end

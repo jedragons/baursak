@@ -1,5 +1,6 @@
 //! A call records what actually ran. Rechecking a dynamic call never runs its
 //! action, loads a Lua module, or takes a child's cache lock.
+
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -24,27 +25,41 @@ tokio::task_local! {
 }
 
 pub(crate) struct Scope {
-    pub stack: Vec<String>,
+    stack: Vec<String>,
     pub locked: Cell<bool>,
     pub trace: RefCell<Option<Trace>>,
 }
 
 impl Scope {
-    pub fn parent() -> (Vec<String>, bool, bool) {
+    pub fn stack() -> Vec<String> {
         ACTIVE
-            .try_with(|s| (s.stack.clone(), s.locked.get(), s.trace.borrow().is_some()))
+            .try_with(|scope| scope.stack.clone())
             .unwrap_or_default()
+    }
+
+    pub fn for_task(task: &Task) -> Self {
+        let mut stack = Self::stack();
+        stack.push(task.name.clone());
+
+        let (locked, parent_tracked) = ACTIVE
+            .try_with(|s| (s.locked.get(), s.trace.borrow().is_some()))
+            .unwrap_or_default();
+        let tracked = task.cache.is_some() || parent_tracked;
+
+        Self {
+            stack,
+            locked: Cell::new(locked),
+            trace: RefCell::new(tracked.then(Trace::default)),
+        }
     }
 
     pub fn record(call: Option<Call>) {
         let _ = ACTIVE.try_with(|scope| {
             let mut trace = scope.trace.borrow_mut();
-            if let Some(call) = call {
-                if let Some(t) = trace.as_mut() {
-                    t.calls.push(call);
-                }
-            } else {
-                *trace = None;
+            match (&mut *trace, call) {
+                (Some(t), Some(call)) => t.calls.push(call),
+                (_, None) => *trace = None,
+                _ => {}
             }
         });
     }
@@ -64,6 +79,7 @@ pub(super) fn record_module(lua: &mlua::Lua, module: Option<Module>) {
     {
         return;
     }
+
     // A module loaded while defining tasks can affect even shell metadata.
     let file = Taskfile::get(lua);
     let mut modules = file.modules.lock().unwrap();
@@ -124,6 +140,7 @@ impl Invocation {
         {
             environment.insert(name, env.get(name).map(|v| v.into_encoded_bytes()));
         }
+
         let action = match &task.run {
             TaskAction::Function(f) => (
                 "lua",
@@ -133,6 +150,7 @@ impl Invocation {
             TaskAction::None => ("group", String::new()),
             TaskAction::Alias(_) => return None,
         };
+
         let modules = file.modules.lock().unwrap();
         digest((
             SCHEMA,
@@ -169,6 +187,7 @@ impl Snapshot {
         for module in &self.trace.modules {
             module.watch(&file.lua);
         }
+
         for call in &self.trace.calls {
             if let Some(task) = file.tasks.get(&call.target)
                 && let Ok(task) = resolve_alias(task, &file.tasks)
@@ -183,6 +202,13 @@ impl Snapshot {
 }
 
 impl Trace {
+    pub fn new(calls: Vec<Call>) -> Self {
+        Self {
+            calls,
+            modules: Vec::new(),
+        }
+    }
+
     // Declared dependencies have already run. Compare their actual results,
     // ignoring timestamps. Only the remaining (dynamic) calls need inspection.
     pub(super) fn valid(&mut self, file: &Taskfile, declared: &[Call]) -> bool {
@@ -224,17 +250,20 @@ impl Call {
         else {
             return Ok(false);
         };
+
         let old = &mut self.snapshot;
         let env = EnvironmentAdditions::load(file, &task.dotenv)?;
         if self.invocation.fingerprint(file, &task, &env).as_ref() != Some(&old.fingerprint) {
             return Ok(false);
         }
+
         if let Some(config) = &task.cache
             // A failed or interrupted independent run removes its entry.
             && (!super::entry_path(file, &task)?.is_file() || !config.verify_files(&task, old)?)
         {
             return Ok(false);
         }
+
         Ok(old.trace.valid(file, &[]))
     }
 }
@@ -242,6 +271,7 @@ impl Call {
 impl Config {
     fn verify_files(&self, task: &Task, old: &mut Snapshot) -> io::Result<bool> {
         let cwd = &task.working_dir;
+
         for (patterns, files, outputs) in [
             (&self.inputs, &mut old.inputs, false),
             (&self.outputs, &mut old.outputs, true),

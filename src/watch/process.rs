@@ -1,5 +1,6 @@
 //! Dropping a task future must stop the shell and its descendants. Reap
 //! cancelled commands before the next invocation can overwrite their outputs.
+
 use std::{
     io,
     process::ExitStatus,
@@ -42,12 +43,14 @@ pub fn spawn(command: Command) -> io::Result<Child> {
 pub fn spawn_command(command: Command, timed: bool) -> io::Result<Child> {
     let cleanup = SESSION.try_with(|s| s.borrow().children.clone()).ok();
     let mut command = CommandWrap::from(command);
+
     if timed || cleanup.is_some() {
         #[cfg(unix)]
         command.wrap(process_wrap::tokio::ProcessGroup::leader());
         #[cfg(windows)]
         command.wrap(process_wrap::tokio::JobObject);
     }
+
     let mut process = command.spawn()?;
     Ok(Child {
         stdin: process.stdin().take(),

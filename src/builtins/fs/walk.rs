@@ -7,28 +7,14 @@ use super::LuaPath;
 use crate::cache::files::Patterns;
 
 pub(super) fn glob(lua: &Lua, (base, value): (LuaPath, Value)) -> Result<Function> {
-    let paths = match value {
-        Value::Table(table) => {
-            let paths = table
-                .sequence_values::<LuaPath>()
-                .collect::<Result<Vec<_>>>()?;
-            if paths.is_empty() || paths.len() != table.pairs::<Value, Value>().count() {
-                return Err(Error::runtime(
-                    "expected a non-empty array of glob patterns",
-                ));
-            }
-            paths
-        }
-        value => vec![LuaPath::from_lua(value, lua)?],
+    let globs = match value {
+        Value::Table(table) => LuaPath::glob_list(table)?,
+        value => vec![LuaPath::from_lua(value, lua)?.into_glob()?],
     };
-    let globs = paths
-        .into_iter()
-        .map(|p| {
-            p.0.into_os_string()
-                .into_string()
-                .map_err(|_| Error::runtime("expected a UTF-8 glob pattern"))
-        })
-        .collect::<Result<Vec<_>>>()?;
+    if globs.is_empty() {
+        return Err(Error::runtime("expected at least one glob pattern"));
+    }
+
     let patterns = Patterns::new(&globs).map_err(Error::external)?;
     let recursive = globs
         .iter()

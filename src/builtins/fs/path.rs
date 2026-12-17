@@ -4,7 +4,8 @@ use std::{
 };
 
 use mlua::{
-    Error, FromLua, Lua, MetaMethod, Result, UserData, UserDataFields, UserDataMethods, Value,
+    Error, FromLua, Lua, MetaMethod, Result, Table, UserData, UserDataFields, UserDataMethods,
+    Value,
 };
 
 use crate::taskfile::Taskfile;
@@ -28,6 +29,29 @@ impl FromLua for LuaPath {
 }
 
 impl LuaPath {
+    pub(super) fn into_glob(self) -> Result<String> {
+        self.0
+            .into_os_string()
+            .into_string()
+            .map_err(|_| Error::runtime("expected a UTF-8 glob pattern"))
+    }
+
+    pub(crate) fn glob_list(table: Table) -> Result<Vec<String>> {
+        let mut globs = Vec::new();
+
+        for path in table.sequence_values::<Self>() {
+            globs.push(path?.into_glob()?);
+        }
+
+        if globs.len() != table.pairs::<Value, Value>().count() {
+            return Err(Error::runtime(
+                "expected a list of glob patterns without gaps or named fields",
+            ));
+        }
+
+        Ok(globs)
+    }
+
     pub(super) fn absolute(&self, lua: &Lua) -> PathBuf {
         Taskfile::get(lua).working_dir().join(&self.0)
     }

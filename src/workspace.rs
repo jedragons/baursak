@@ -1,12 +1,14 @@
 use std::{
     env,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use tokio::fs;
 
 use crate::{
     errors::{RunError, WorkspaceError},
+    task::{Task, TaskArgs},
     taskfile::Taskfile,
 };
 
@@ -19,32 +21,35 @@ const BAURSAK_FILES: &[&str] = &[
 ];
 
 pub struct Workspace {
-    pub tasktree: Vec<Taskfile>,
+    pub taskfiles: Vec<Arc<Taskfile>>,
 }
 
 impl Workspace {
-    pub async fn load_from_file(
-        file: impl AsRef<Path>,
-        rerun: bool,
-    ) -> Result<Self, WorkspaceError> {
-        let initial = resolve_specified_file(file.as_ref()).await?;
-        let locations = discover_taskfiles(initial.directory.clone(), Some(initial)).await?;
-        Self::load_from_locations(locations, rerun).await
-    }
+    pub async fn load(file: Option<&Path>, rerun: bool) -> Result<Self, WorkspaceError> {
+        let locations = discover_taskfiles(file).await?;
+        let mut taskfiles = Vec::with_capacity(locations.len());
 
-    pub async fn load(rerun: bool) -> Result<Self, WorkspaceError> {
-        let current_dir = env::current_dir().map_err(WorkspaceError::GetCurrentDir)?;
-        let locations = discover_taskfiles(current_dir, None).await?;
-        Self::load_from_locations(locations, rerun).await
+        for (i, location) in locations.iter().enumerate() {
+            let package_path = build_package_path(location, &locations[i..]).await;
+            let taskfile = Taskfile::load(
+                location.file.clone(),
+                location.directory.clone(),
+                &package_path,
+                rerun,
+            )
+            .await?;
+            taskfiles.push(taskfile);
+        }
+
+        Ok(Self { taskfiles })
     }
 
     pub async fn read_current_file(file: Option<&Path>) -> Result<String, WorkspaceError> {
         let path = match file {
             Some(file) => resolve_specified_file(file).await?.file,
             None => {
-                let current_dir = env::current_dir().map_err(WorkspaceError::GetCurrentDir)?;
-                let locations = discover_taskfiles(current_dir, None).await?;
-                locations
+                discover_taskfiles(None)
+                    .await?
                     .into_iter()
                     .next()
                     .ok_or(WorkspaceError::NoTaskFileFound)?
@@ -57,68 +62,41 @@ impl Workspace {
             .map_err(|e| WorkspaceError::ReadingScript(e, path))
     }
 
-    async fn load_from_locations(
-        locations: Vec<TaskfileLocation>,
-        rerun: bool,
-    ) -> Result<Self, WorkspaceError> {
-        let mut tasktree = Vec::with_capacity(locations.len());
-        for (i, location) in locations.iter().enumerate() {
-            let package_path = build_package_path(location, &locations[i..]).await;
-            let taskfile = Taskfile::load(
-                location.file.clone(),
-                location.directory.clone(),
-                &package_path,
-                rerun,
-            )
-            .await?;
-            tasktree.push(taskfile);
+    fn find_task(&self, name: Option<&str>) -> Result<(&Arc<Taskfile>, Arc<Task>), RunError> {
+        let Some(name) = name else {
+            let file = self.taskfiles.first().ok_or(RunError::NoTasksDefined)?;
+            let task = file.tasks.first_public().ok_or(RunError::NoTasksDefined)?;
+            return Ok((file, task));
+        };
+
+        // A private task doesn't hide a public task from a parent taskfile.
+        let mut found_private = false;
+        for file in &self.taskfiles {
+            if let Some(task) = file.tasks.get(name) {
+                if !task.private {
+                    return Ok((file, task));
+                }
+                found_private = true;
+            }
         }
 
-        Ok(Self { tasktree })
+        let task = name.to_owned();
+        if found_private {
+            Err(RunError::TaskIsPrivate { task })
+        } else {
+            Err(RunError::TaskNotFound { task })
+        }
     }
 
     pub async fn run(&self, name: Option<&str>, args: &[String]) -> Result<(), RunError> {
-        match name {
-            None => {
-                let taskfile = self.tasktree.first().ok_or(RunError::NoTasksDefined)?;
-                let tasks = taskfile.tasks.clone();
-
-                tasks
-                    .first_public()
-                    .ok_or(RunError::NoTasksDefined)?
-                    .run(taskfile.lua.clone(), tasks, args.to_vec())
-                    .await
-            }
-
-            Some(name) => {
-                let mut found_private = false;
-
-                for taskfile in &self.tasktree {
-                    let tasks = taskfile.tasks.clone();
-                    if let Some(task) = tasks.get(name) {
-                        if task.private {
-                            found_private = true;
-                            continue;
-                        }
-                        return task.run(taskfile.lua.clone(), tasks, args.to_vec()).await;
-                    }
-                }
-
-                if found_private {
-                    Err(RunError::TaskIsPrivate {
-                        task: name.to_owned(),
-                    })
-                } else {
-                    Err(RunError::TaskNotFound {
-                        task: name.to_owned(),
-                    })
-                }
-            }
-        }
+        let (file, task) = self.find_task(name)?;
+        let target = task.name.clone();
+        task.execute(file, TaskArgs::from_cli(args), target).await?;
+        Ok(())
     }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(PartialEq)]
 struct TaskfileLocation {
     file: PathBuf,
     directory: PathBuf,
@@ -142,11 +120,17 @@ async fn resolve_specified_file(leaf: &Path) -> Result<TaskfileLocation, Workspa
     Ok(TaskfileLocation { file, directory })
 }
 
-async fn discover_taskfiles(
-    start_dir: PathBuf,
-    initial: Option<TaskfileLocation>,
-) -> Result<Vec<TaskfileLocation>, WorkspaceError> {
-    let mut locations: Vec<TaskfileLocation> = initial.into_iter().collect();
+async fn discover_taskfiles(file: Option<&Path>) -> Result<Vec<TaskfileLocation>, WorkspaceError> {
+    let mut locations = Vec::new();
+    let start_dir = match file {
+        Some(file) => {
+            let initial = resolve_specified_file(file).await?;
+            let dir = initial.directory.clone();
+            locations.push(initial);
+            dir
+        }
+        None => env::current_dir().map_err(WorkspaceError::GetCurrentDir)?,
+    };
 
     for dir in start_dir.ancestors() {
         for candidate in BAURSAK_FILES {

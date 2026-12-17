@@ -37,14 +37,17 @@ impl Patterns {
             }
 
             include.add(glob);
+
             // Start at the literal prefix so src/** never scans target/.
             let prefix: PathBuf = parts
                 .into_iter()
                 .take_while(|part| !part.contains(['*', '?', '[', '{']))
                 .collect();
+
             if prefix.ancestors().any(|parent| roots.contains(parent)) {
                 continue;
             }
+
             roots.retain(|root: &PathBuf| !root.starts_with(&prefix));
             roots.insert(prefix);
         }
@@ -52,6 +55,7 @@ impl Patterns {
         if !patterns.is_empty() && roots.is_empty() {
             return Err(io::Error::other("expected a positive cache pattern"));
         }
+
         Ok(Self {
             roots,
             include: include.build().map_err(io::Error::other)?,
@@ -97,6 +101,7 @@ impl Patterns {
                 for index in indices {
                     matched[index] = true;
                 }
+
                 let record = Record {
                     stamp: Stamp::read(entry.path())?,
                     digest: String::new(),
@@ -115,6 +120,7 @@ impl Patterns {
 fn pattern_parts(pattern: &str) -> io::Result<Vec<&str>> {
     let mut parts = Vec::new();
     let path = pattern.strip_prefix('!').unwrap_or(pattern);
+
     for component in Path::new(path).components() {
         match component {
             Component::Normal(part) => parts.push(part.to_str().unwrap()),
@@ -150,15 +156,12 @@ pub struct Files {
 
 impl Files {
     fn matches(&self, previous: &Self, equal: impl Fn(&Record, &Record) -> bool) -> bool {
-        if self.entries.len() != previous.entries.len() {
-            return false;
-        }
-        for ((path, record), (old_path, old)) in self.entries.iter().zip(&previous.entries) {
-            if path != old_path || !equal(record, old) {
-                return false;
-            }
-        }
-        true
+        self.entries.len() == previous.entries.len()
+            && self
+                .entries
+                .iter()
+                .zip(&previous.entries)
+                .all(|((path, record), (old_path, old))| path == old_path && equal(record, old))
     }
 
     pub fn stamp(&self, path: &Path) -> Option<&Stamp> {
@@ -200,6 +203,7 @@ impl Files {
             let Some(old) = previous.entries.get(path) else {
                 return Ok(false);
             };
+
             record.hash(cwd, path, mode, Some(old))?;
             if record.digest != old.digest {
                 return Ok(false);
@@ -232,6 +236,7 @@ impl Stamp {
     pub(crate) fn read(path: &Path) -> io::Result<Self> {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
+
         let metadata = fs::metadata(path)?;
         Ok(Self {
             size: metadata.len(),
