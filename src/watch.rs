@@ -159,9 +159,8 @@ async fn next_change(events: &mut mpsc::Receiver<()>) -> io::Result<Changes> {
 }
 
 async fn run_once(cli: &Cli, mut events: mpsc::Receiver<()>) -> io::Result<HashSet<String>> {
-    let execution = execute(cli, true);
+    let mut execution = Box::pin(execute(cli, true));
     let mut change = Box::pin(next_change(&mut events));
-    tokio::pin!(execution);
 
     // Keep the same change future across task completion: an event can
     // arrive just before exit and still be in its debounce window.
@@ -203,7 +202,7 @@ async fn run_once(cli: &Cli, mut events: mpsc::Receiver<()>) -> io::Result<HashS
             SESSION.with(|s| {
                 let _ = s.borrow().events.try_send(());
             });
-            return reload::run(cli, root, events).await;
+            return Box::pin(reload::run(cli, root, events)).await;
         }
         Ok(None) => {}
     }

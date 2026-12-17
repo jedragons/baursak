@@ -83,6 +83,36 @@ end)
 }
 
 #[test]
+fn async_json_preserves_the_nesting_limit() {
+    let dir = TempDir::new("json-depth");
+    dir.write(
+        "baursak.lua",
+        r#"
+task("child", function()
+    for _, wrap in ipairs({
+        function(v) return {v} end,
+        function(v) return {field = v} end,
+    }) do
+        local value = 1
+        for i = 1, 127 do value = wrap(value) end
+
+        local encoded = json.encode(value)
+        assert(json.encode(json.decode(encoded)) == encoded)
+
+        local ok, err = pcall(json.encode, wrap(value))
+        assert(not ok and tostring(err):find("nesting limit exceeded"))
+    end
+end)
+
+task("test", function()
+    run("child", {}, {async = true}):wait()
+end)
+"#,
+    );
+    invoke(&dir);
+}
+
+#[test]
 fn captured_json_preserves_cache_hits_and_container_identity() {
     let dir = TempDir::new("json-cache");
     dir.write("input", "unchanged");

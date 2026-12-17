@@ -100,8 +100,10 @@ async fn run_main() -> Result<(), BaursakError> {
     std::env::set_current_dir(&cli.directory)
         .map_err(|e| BaursakError::io(e, format!("could not cd into {:?}", cli.directory)))?;
 
+    // Keep the large execution futures off the main stack. Lua callbacks
+    // such as JSON encoding need room to recurse on Windows debug builds.
     if cli.watch {
-        return watch::run(&cli).await;
+        return Box::pin(watch::run(&cli)).await;
     }
 
     if cli.subcommand.dump {
@@ -120,7 +122,7 @@ async fn run_main() -> Result<(), BaursakError> {
             signal.map_err(|error| BaursakError::io(error, "Ctrl+C"))?;
             Err(BaursakError::io(std::io::ErrorKind::Interrupted.into(), "interrupted"))
         }
-        result = execute(&cli) => result,
+        result = Box::pin(execute(&cli)) => result,
     }
 }
 

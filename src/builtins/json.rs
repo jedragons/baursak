@@ -68,6 +68,30 @@ fn encode(lua: &Lua, (value, options): (Value, Option<Table>)) -> Result<String>
 }
 
 fn to_json(lua: &Lua, value: Value, parents: &mut Vec<Table>) -> Result<Json> {
+    let Value::Table(table) = value else {
+        return scalar(value);
+    };
+
+    // Match serde_json's default decoding limit for nested containers.
+    if parents.len() >= 127 {
+        return Err(Error::runtime("json.encode: nesting limit exceeded"));
+    }
+    if parents.contains(&table) {
+        return Err(Error::runtime("json.encode: cyclic table"));
+    }
+
+    parents.push(table.clone());
+    let len = table.raw_len();
+    let result = if len > 0 || table.metatable() == Some(lua.array_metatable()) {
+        encode_array(lua, table, len, parents)
+    } else {
+        encode_object(lua, table, parents)
+    };
+    parents.pop();
+    result
+}
+
+fn scalar(value: Value) -> Result<Json> {
     match value {
         Value::Nil => Ok(Json::Null),
         value if value.is_null() => Ok(Json::Null),
@@ -76,20 +100,6 @@ fn to_json(lua: &Lua, value: Value, parents: &mut Vec<Table>) -> Result<Json> {
         Value::Number(n) if n.is_finite() => Ok(Json::from(n)),
         Value::Number(_) => Err(Error::runtime("json.encode: expected a finite number")),
         Value::String(s) => Ok(Json::String(s.to_str()?.to_owned())),
-        Value::Table(table) => {
-            // Match serde_json's default decoding limit for nested containers.
-            if parents.len() >= 127 {
-                return Err(Error::runtime("json.encode: nesting limit exceeded"));
-            }
-            if parents.contains(&table) {
-                return Err(Error::runtime("json.encode: cyclic table"));
-            }
-
-            parents.push(table.clone());
-            let result = encode_table(lua, table, parents)?;
-            parents.pop();
-            Ok(result)
-        }
         other => Err(Error::runtime(format!(
             "json.encode: cannot encode {}",
             other.type_name()
@@ -99,29 +109,28 @@ fn to_json(lua: &Lua, value: Value, parents: &mut Vec<Table>) -> Result<Json> {
 
 // Lua's length operator alone can hide holes and extra fields. Check every
 // raw key, including on arrays returned by json.decode.
-fn encode_table(lua: &Lua, table: Table, parents: &mut Vec<Table>) -> Result<Json> {
-    let len = table.raw_len();
-    if len > 0 || table.metatable() == Some(lua.array_metatable()) {
-        let mut count = 0;
-        table.for_each(|key: Value, _: Value| {
-            if !matches!(key, Value::Integer(i) if i > 0 && i <= len as i64) {
-                return Err(Error::runtime("json.encode: expected a dense array"));
-            }
-            count += 1;
-            Ok(())
-        })?;
-
-        if count != len {
-            return Err(Error::runtime("json.encode: sparse array"));
+fn encode_array(lua: &Lua, table: Table, len: usize, parents: &mut Vec<Table>) -> Result<Json> {
+    let mut count = 0;
+    table.for_each(|key: Value, _: Value| {
+        if !matches!(key, Value::Integer(i) if i > 0 && i <= len as i64) {
+            return Err(Error::runtime("json.encode: expected a dense array"));
         }
+        count += 1;
+        Ok(())
+    })?;
 
-        let mut items = Vec::with_capacity(len);
-        for i in 1..=len {
-            items.push(to_json(lua, table.raw_get(i)?, parents)?);
-        }
-        return Ok(Json::Array(items));
+    if count != len {
+        return Err(Error::runtime("json.encode: sparse array"));
     }
 
+    let mut items = Vec::with_capacity(len);
+    for i in 1..=len {
+        items.push(to_json(lua, table.raw_get(i)?, parents)?);
+    }
+    Ok(Json::Array(items))
+}
+
+fn encode_object(lua: &Lua, table: Table, parents: &mut Vec<Table>) -> Result<Json> {
     let mut fields = serde_json::Map::new();
     for pair in table.pairs::<Value, Value>() {
         let (key, value) = pair?;
