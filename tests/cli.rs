@@ -220,7 +220,7 @@ alias("_priv_alias", "greet")
 
 task("build", {
     quiet = true,
-    args = { "target" },
+    args = { {name = "target", optional = true} },
     aliases = { "b", "compile" },
     run = function(args)
         print("built:" .. (args.target or "none"))
@@ -229,9 +229,9 @@ task("build", {
 
 task("greet", {
     quiet = true,
-    args = { "who" },
+    args = { {name = "who", default = "world"} },
     aliases = "g",
-    run = [[echo "hello:${who:world}"]],
+    run = [[echo "hello:${who}"]],
 })
 
 task("noop_aliases", {
@@ -433,6 +433,9 @@ alias("b", "a")
 mod cache;
 #[path = "cli/dotenv.rs"]
 mod dotenv;
+
+#[path = "cli/args.rs"]
+mod args;
 
 #[test]
 fn nested_run_reports_one_traceback_with_all_callers() {

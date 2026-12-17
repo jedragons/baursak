@@ -1,6 +1,9 @@
+mod args;
+
+pub use args::{Argument, ResolvedArgs, TaskArgs};
+
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, HashMap},
     path::PathBuf,
     sync::{Arc, RwLock},
 };
@@ -72,8 +75,6 @@ pub enum TaskAction {
 pub struct TaskMetadata {
     pub description: Option<String>,
     #[serde(default)]
-    pub args: Vec<String>,
-    #[serde(default)]
     pub depends: Vec<String>,
     pub working_dir: Option<PathBuf>,
     pub private: Option<bool>,
@@ -115,12 +116,79 @@ pub struct Task {
     pub run: TaskAction,
     pub working_dir: PathBuf,
     pub depends: Vec<String>,
-    pub args: Vec<String>,
+    pub args: Option<Vec<Argument>>,
     pub aliases: Vec<String>,
     pub private: bool,
     pub quiet: bool,
     pub cache: Option<Config>,
     pub dotenv: Selection,
+}
+
+// Resolve the full declared dependency tree before starting any sibling.
+struct PreparedTask {
+    task: Arc<Task>,
+    target: String,
+    args: ResolvedArgs,
+    depends: Vec<PreparedTask>,
+}
+
+impl PreparedTask {
+    fn new(
+        task: Arc<Task>,
+        tasks: &TaskMap,
+        args: TaskArgs,
+        target: String,
+        stack: &mut Vec<String>,
+    ) -> Result<Self, RunError> {
+        let task = resolve_alias(task, tasks)?;
+        if stack.contains(&task.name) {
+            stack.push(task.name.clone());
+            return Err(RunError::DependencyCycle(stack.join(" -> ")));
+        }
+        let args = args.resolve(&task)?;
+        stack.push(task.name.clone());
+        let mut depends = Vec::new();
+        for name in &task.depends {
+            let child = tasks
+                .get(name)
+                .ok_or_else(|| RunError::DependencyNotFound {
+                    task: task.name.clone(),
+                    search: name.clone(),
+                })?;
+            depends.push(Self::new(
+                child,
+                tasks,
+                TaskArgs::default(),
+                name.clone(),
+                stack,
+            )?);
+        }
+        stack.pop();
+        Ok(Self {
+            task,
+            target,
+            args,
+            depends,
+        })
+    }
+
+    async fn execute(self, lua: Lua) -> Result<Option<Call>, RunError> {
+        let (mut stack, locked, parent_tracked) = Scope::parent();
+        stack.push(self.task.name.clone());
+        let tracked = self.task.cache.is_some() || parent_tracked;
+        let scope = Scope {
+            stack,
+            locked: Cell::new(locked),
+            trace: RefCell::new(tracked.then(Trace::default)),
+        };
+        ACTIVE
+            .scope(
+                scope,
+                self.task
+                    .run_scoped(lua, self.depends, self.args, self.target),
+            )
+            .await
+    }
 }
 
 impl Task {
@@ -145,7 +213,7 @@ impl Task {
             run: TaskAction::Alias(target),
             working_dir,
             depends: Vec::new(),
-            args: Vec::new(),
+            args: None,
             aliases: Vec::new(),
             private,
             quiet: false,
@@ -162,11 +230,19 @@ impl Task {
         doc_comment: Option<String>,
     ) -> mlua::Result<Self> {
         let mut dotenv = Selection::Default;
-        let (action, aliases, metadata) = match &value {
-            Value::String(cmd) => (TaskAction::Shell(cmd.to_string_lossy()), Vec::new(), None),
-            Value::Function(function) => {
-                (TaskAction::Function(function.to_owned()), Vec::new(), None)
-            }
+        let (action, aliases, args, metadata) = match &value {
+            Value::String(cmd) => (
+                TaskAction::Shell(cmd.to_string_lossy()),
+                Vec::new(),
+                None,
+                None,
+            ),
+            Value::Function(function) => (
+                TaskAction::Function(function.to_owned()),
+                Vec::new(),
+                None,
+                None,
+            ),
             Value::Table(table) => {
                 dotenv = table.get("dotenv")?;
                 let run = match table.get("run")? {
@@ -182,8 +258,11 @@ impl Task {
                 table.remove("run")?;
                 let aliases = parse_aliases(table.get("aliases")?)?;
                 table.remove("aliases")?;
+                let args = Argument::parse_list(lua, table.get("args")?).map_err(|e| {
+                    mlua::Error::external(format!("task `{name}`: invalid args: {e}"))
+                })?;
                 let metadata: TaskMetadata = lua.from_value(Value::Table(table.to_owned()))?;
-                (run, aliases, Some(metadata))
+                (run, aliases, args, Some(metadata))
             }
             _ => {
                 return Err(mlua::Error::external(
@@ -227,7 +306,7 @@ impl Task {
             run: action,
             working_dir,
             depends: metadata.depends,
-            args: metadata.args,
+            args,
             aliases,
             private,
             quiet,
@@ -254,42 +333,28 @@ impl Task {
         args: TaskArgs,
         target: String,
     ) -> Result<Option<Call>, RunError> {
-        let task = resolve_alias(self.clone(), &tasks)?;
-        let (mut stack, locked, parent_tracked) = Scope::parent();
-        if stack.contains(&task.name) {
-            stack.push(task.name.clone());
-            return Err(RunError::DependencyCycle(stack.join(" -> ")));
-        }
-        stack.push(task.name.clone());
-        let tracked = task.cache.is_some() || parent_tracked;
-        let scope = Scope {
-            stack,
-            locked: Cell::new(locked),
-            trace: RefCell::new(tracked.then(Trace::default)),
-        };
-        ACTIVE
-            .scope(scope, task.run_scoped(lua, tasks, args, target))
-            .await
+        let mut stack = Scope::parent().0;
+        let prepared = PreparedTask::new(self.clone(), &tasks, args, target, &mut stack)?;
+        prepared.execute(lua).await
     }
 
     async fn run_scoped(
         self: &Arc<Self>,
         lua: Lua,
-        tasks: TaskMap,
-        args: TaskArgs,
+        depends: Vec<PreparedTask>,
+        args: ResolvedArgs,
         target: String,
     ) -> Result<Option<Call>, RunError> {
         let (locked, tracked) = ACTIVE.with(|s| (s.locked.get(), s.trace.borrow().is_some()));
-        let depends = self.dependencies(&lua, &tasks, locked).await?;
+        let depends = Self::dependencies(&lua, depends, locked).await?;
         let file = Taskfile::get(&lua);
         let env =
             EnvironmentAdditions::load(&file, &self.dotenv).map_err(|error| RunError::Dotenv {
                 task: self.name.clone(),
                 error,
             })?;
-        let bound = args.bind(self).collect();
         let variables = Variables {
-            args: &bound,
+            args: &args,
             env: &env,
             names: RefCell::default(),
         };
@@ -306,7 +371,7 @@ impl Task {
         };
 
         if !tracked {
-            self.action(lua, bound, command, env).await?;
+            self.action(lua, args, command, env).await?;
             return Ok(None);
         }
         let cache_error = |error| RunError::Cache {
@@ -354,7 +419,7 @@ impl Task {
         };
 
         ACTIVE.with(|s| *s.trace.borrow_mut() = reusable.then_some(trace));
-        self.action(lua, bound, command, env).await?;
+        self.action(lua, args, command, env).await?;
         let Some(trace) = ACTIVE.with(|s| s.trace.take()) else {
             return Ok(None);
         };
@@ -367,26 +432,13 @@ impl Task {
     }
 
     async fn dependencies(
-        &self,
         lua: &Lua,
-        tasks: &TaskMap,
+        depends: Vec<PreparedTask>,
         locked: bool,
     ) -> Result<Option<Vec<Call>>, RunError> {
-        let depends = self
-            .depends
-            .iter()
-            .map(|name| {
-                tasks.get(name).map(|t| (t, name.clone())).ok_or_else(|| {
-                    RunError::DependencyNotFound {
-                        task: self.name.clone(),
-                        search: name.clone(),
-                    }
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let futures = depends.into_iter().map(|(task, name)| async move {
-            Box::pin(task.execute(lua.clone(), tasks.clone(), TaskArgs::default(), name)).await
-        });
+        let futures = depends
+            .into_iter()
+            .map(|task| Box::pin(task.execute(lua.clone())));
         let calls = if locked {
             // Siblings under the same Lua lock can themselves call each other.
             let mut calls = Vec::new();
@@ -403,7 +455,7 @@ impl Task {
     async fn action(
         self: &Arc<Self>,
         lua: Lua,
-        bound: HashMap<String, String>,
+        args: ResolvedArgs,
         command: Option<String>,
         env: EnvironmentAdditions,
     ) -> Result<(), RunError> {
@@ -422,8 +474,7 @@ impl Task {
                     taskfile,
                     thread: thread.clone(),
                 };
-                let mut vars = env.variables();
-                vars.extend(bound);
+                let vars = args.merge(env.variables());
                 let action = thread.into_async::<()>((vars,)).map_err(map_err)?;
                 dotenv::CURRENT.scope(env, action).await.map_err(map_err)
             }
@@ -467,7 +518,7 @@ impl Task {
 // Keep the names read by substitution so a dynamic child can be checked
 // against the environment without saving its argument values.
 struct Variables<'a> {
-    args: &'a HashMap<String, String>,
+    args: &'a ResolvedArgs,
     env: &'a EnvironmentAdditions,
     names: RefCell<Vec<String>>,
 }
@@ -477,7 +528,7 @@ impl<'a> subst::VariableMap<'a> for Variables<'_> {
 
     fn get(&'a self, key: &str) -> Option<Self::Value> {
         if let Some(value) = self.args.get(key) {
-            return Some(value.clone());
+            return value.clone();
         }
         self.names.borrow_mut().push(key.to_owned());
         self.env.get(key)?.into_string().ok()
@@ -526,38 +577,4 @@ fn normalize_description(raw: &str) -> Option<String> {
         .map(str::trim)
         .find(|line| !line.is_empty())
         .map(str::to_owned)
-}
-
-#[derive(Default, serde::Serialize)]
-pub struct TaskArgs {
-    positional: Vec<String>,
-    named: BTreeMap<String, String>,
-}
-
-impl TaskArgs {
-    fn bind(&self, task: &Task) -> impl Iterator<Item = (String, String)> {
-        task.args
-            .iter()
-            .cloned()
-            .zip(self.positional.iter().cloned())
-            .chain(self.named.iter().map(|(k, v)| (k.clone(), v.clone())))
-    }
-}
-
-impl From<HashMap<String, String>> for TaskArgs {
-    fn from(named: HashMap<String, String>) -> Self {
-        Self {
-            named: named.into_iter().collect(),
-            ..Self::default()
-        }
-    }
-}
-
-impl From<Vec<String>> for TaskArgs {
-    fn from(positional: Vec<String>) -> Self {
-        Self {
-            positional,
-            ..Self::default()
-        }
-    }
 }

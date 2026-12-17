@@ -15,7 +15,7 @@ use super::{
 use crate::{
     dotenv::EnvironmentAdditions,
     shell,
-    task::{Task, TaskAction, TaskArgs, resolve_alias},
+    task::{ResolvedArgs, Task, TaskAction, resolve_alias},
     taskfile::Taskfile,
 };
 
@@ -94,7 +94,7 @@ pub(crate) struct Invocation {
 }
 
 impl Invocation {
-    pub fn new(args: &TaskArgs, variables: Vec<String>) -> io::Result<Self> {
+    pub fn new(args: &ResolvedArgs, variables: Vec<String>) -> io::Result<Self> {
         Ok(Self {
             args: digest(args)?,
             variables,

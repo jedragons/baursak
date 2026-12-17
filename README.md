@@ -14,10 +14,10 @@ end)
 -- Arguments and dependencies supported too!
 task("run", {
     run = function(args)
-        sh({"cargo", "run", args.name or "baursak"})
+        sh({"cargo", "run", args.name})
     end,
     depends = { "hello" },
-    args = { "name" },
+    args = { { name = "name", default = "baursak" } },
 })
 ```
 

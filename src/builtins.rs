@@ -1,4 +1,4 @@
-use std::{collections::HashMap, env};
+use std::env;
 
 use mlua::{Lua, LuaSerdeExt, Result, Table, Value, Variadic};
 use serde::Deserialize;
@@ -6,7 +6,7 @@ use serde::Deserialize;
 use crate::{
     dotenv::{self, EnvironmentAdditions},
     shell,
-    task::Task,
+    task::{Task, TaskArgs},
     taskfile::Taskfile,
 };
 
@@ -95,7 +95,7 @@ async fn sh(lua: Lua, cmd: Value) -> Result<()> {
     Ok(())
 }
 
-async fn run(lua: Lua, (name, args): (String, Option<HashMap<String, String>>)) -> Result<()> {
+async fn run(lua: Lua, (name, args): (String, Value)) -> Result<()> {
     let tasks = Taskfile::get(&lua).tasks.clone();
 
     let Some(task) = tasks.get(&name) else {
@@ -104,9 +104,11 @@ async fn run(lua: Lua, (name, args): (String, Option<HashMap<String, String>>)) 
             "task `{name}` does not exist in current context"
         )));
     };
-    let result = task
-        .execute(lua, tasks, args.unwrap_or_default().into(), name)
-        .await;
+    let args = TaskArgs::from_lua(args).map_err(|error| {
+        crate::cache::Scope::record(None);
+        mlua::Error::external(format!("task `{name}`: {error}"))
+    })?;
+    let result = task.execute(lua, tasks, args, name).await;
     match result {
         Ok(call) => {
             crate::cache::Scope::record(call);

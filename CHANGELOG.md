@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
+- Task argument records with string defaults or `optional = true`, plus positional arguments in Lua `run()` calls. Required arguments must come first.
+- Declared argument lists now reject duplicate declarations, missing required values, unknown names, duplicate assignments and excess positions. Omitting `args` keeps calls permissive. An empty list accepts no arguments.
 - Tasks load an optional `.env` beside their taskfile. Select a different file with `dotenv("path")`, override it per task with `dotenv = "path"`, or disable loading with `dotenv = false`. Existing environment variables take precedence.
 - Opt-in shell and Lua task caching with file and environment inputs, output verification, and `-r`/`--rerun` for forced runs across dependencies.
 - Loading Lua task definition files
