@@ -132,10 +132,18 @@ fn entry_path(file: &Taskfile, task: &Task) -> io::Result<PathBuf> {
     Ok(cache_dir(file).join(format!("{key}.json")))
 }
 
-// One outer Lua action can call any other cached task. Acquire this lock
-// before its entry lock and inherit it across run() to avoid AB/BA waits.
-pub(crate) async fn lua_lock(file: &Taskfile) -> io::Result<File> {
-    lock(&cache_dir(file).join("lua")).await
+// Exclude other processes while Lua can acquire nested cache entries.
+// Parallel branches here share this lock: one may need a dependency that
+// the other is already running. The last active Lua action releases it.
+pub(crate) async fn lua_lock(file: &Taskfile) -> io::Result<Arc<File>> {
+    let mut current = file.lua_lock.lock().await;
+    if let Some(lock) = current.upgrade() {
+        return Ok(lock);
+    }
+
+    let guard = Arc::new(lock(&cache_dir(file).join("lua")).await?);
+    *current = Arc::downgrade(&guard);
+    Ok(guard)
 }
 
 impl Pending {
@@ -244,7 +252,7 @@ impl Pending {
     }
 }
 
-#[derive(Default, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 pub(crate) struct Snapshot {
     fingerprint: String,
     trace: Trace,

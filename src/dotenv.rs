@@ -58,7 +58,7 @@ pub fn set_default(lua: &Lua, selection: Selection) -> mlua::Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct EnvironmentAdditions(Arc<HashMap<String, String>>);
 
 impl EnvironmentAdditions {

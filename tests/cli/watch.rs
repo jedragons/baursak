@@ -134,6 +134,39 @@ task("play", {
 }
 
 #[test]
+fn shared_dependency_watches_dynamic_children_for_each_parent_and_each_pass() {
+    let dir = TempDir::new("watch-shared");
+    dir.write("input", "first");
+    dir.write(
+        "baursak.lua",
+        r#"
+task("child", {watch = {"input"}, run = function()
+    assert(io.open("runs", "a")):write("x"):close()
+end})
+task("shared", function() run("child") end)
+
+for _, name in ipairs({"game", "editor"}) do
+    task(name, {
+        depends = {"shared"},
+        cache = {inputs = {"baursak.lua"}},
+        run = function() assert(io.open(name, "a")):write("x"):close() end,
+    })
+end
+task("all", {depends = {"game", "editor"}})
+"#,
+    );
+
+    let mut watch = Watcher::start(&dir, &["all"]);
+    watch.wait_for(&dir, "log", "Watching");
+    assert_eq!(fs::read_to_string(dir.path().join("runs")).unwrap(), "x");
+
+    dir.write("input", "updated");
+    watch.wait_for(&dir, "game", "xx");
+    watch.wait_for(&dir, "editor", "xx");
+    assert_eq!(fs::read_to_string(dir.path().join("runs")).unwrap(), "xx");
+}
+
+#[test]
 fn invalid_watch_settings_are_rejected_on_load() {
     let dir = TempDir::new("watch-invalid");
     for config in [

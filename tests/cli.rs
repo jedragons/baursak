@@ -468,6 +468,9 @@ mod cache;
 #[path = "cli/dotenv.rs"]
 mod dotenv;
 
+#[path = "cli/shared_deps.rs"]
+mod shared_deps;
+
 #[path = "cli/args.rs"]
 mod args;
 

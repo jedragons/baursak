@@ -173,7 +173,7 @@ impl TaskArgs {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 pub struct ResolvedArgs {
     // None masks an environment variable for an omitted optional argument.
     values: BTreeMap<String, Option<String>>,

@@ -148,7 +148,7 @@ pub struct Scan {
     pub all_matched: bool,
 }
 
-#[derive(Default, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(transparent)]
 pub struct Files {
     entries: BTreeMap<PathBuf, Record>,
@@ -213,13 +213,13 @@ impl Files {
     }
 }
 
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 struct Record {
     stamp: Stamp,
     digest: String,
 }
 
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub(crate) struct Stamp {
     size: u64,
     #[cfg(unix)]
