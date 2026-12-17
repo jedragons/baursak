@@ -20,10 +20,10 @@
 - [x] Local caching for shell and Lua function tasks and `--rerun`
 - [x] Optional task arguments and string defaults
 - [x] Validate task argument declarations and invocations
+- [x] Load variables from `.env` files
 
 ## Next
 
-- [ ] Load variables from `.env` files
 - [ ] Make `sh` more convenient to use
 - [ ] Write documentation for common use cases
 - [ ] Watch mode: rerun tasks when their inputs change

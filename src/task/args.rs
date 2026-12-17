@@ -184,7 +184,7 @@ impl ResolvedArgs {
         env
     }
 
-    pub fn contains(&self, name: &str) -> bool {
-        self.values.contains_key(name)
+    pub(super) fn get(&self, name: &str) -> Option<&Option<String>> {
+        self.values.get(name)
     }
 }

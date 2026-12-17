@@ -4,7 +4,6 @@ pub use args::{Argument, ResolvedArgs, TaskArgs};
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
     path::PathBuf,
     sync::{Arc, RwLock},
 };
@@ -14,6 +13,7 @@ use serde::Deserialize;
 
 use crate::{
     cache::{self, ACTIVE, Call, Config, Invocation, Lookup, Scope, Snapshot, Trace},
+    dotenv::{self, EnvironmentAdditions, Selection},
     errors::RunError,
     shell,
     taskfile::Taskfile,
@@ -121,6 +121,7 @@ pub struct Task {
     pub private: bool,
     pub quiet: bool,
     pub cache: Option<Config>,
+    pub dotenv: Selection,
 }
 
 // Resolve the full declared dependency tree before starting any sibling.
@@ -217,6 +218,7 @@ impl Task {
             private,
             quiet: false,
             cache: None,
+            dotenv: Selection::Default,
         })
     }
 
@@ -227,6 +229,7 @@ impl Task {
         working_dir: PathBuf,
         doc_comment: Option<String>,
     ) -> mlua::Result<Self> {
+        let mut dotenv = Selection::Default;
         let (action, aliases, args, metadata) = match &value {
             Value::String(cmd) => (
                 TaskAction::Shell(cmd.to_string_lossy()),
@@ -241,6 +244,7 @@ impl Task {
                 None,
             ),
             Value::Table(table) => {
+                dotenv = table.get("dotenv")?;
                 let run = match table.get("run")? {
                     Value::String(cmd) => TaskAction::Shell(cmd.to_string_lossy()),
                     Value::Function(function) => TaskAction::Function(function),
@@ -307,6 +311,7 @@ impl Task {
             private,
             quiet,
             cache: metadata.cache,
+            dotenv,
         })
     }
 
@@ -342,9 +347,15 @@ impl Task {
     ) -> Result<Option<Call>, RunError> {
         let (locked, tracked) = ACTIVE.with(|s| (s.locked.get(), s.trace.borrow().is_some()));
         let depends = Self::dependencies(&lua, depends, locked).await?;
-        let vars = args.merge(std::env::vars().collect());
+        let file = Taskfile::get(&lua);
+        let env =
+            EnvironmentAdditions::load(&file, &self.dotenv).map_err(|error| RunError::Dotenv {
+                task: self.name.clone(),
+                error,
+            })?;
         let variables = Variables {
-            vars: &vars,
+            args: &args,
+            env: &env,
             names: RefCell::default(),
         };
         let command = if let TaskAction::Shell(cmd) = &self.run {
@@ -352,7 +363,7 @@ impl Task {
                 RunError::SubstitutionError {
                     task: self.name.clone(),
                     error,
-                    command: cmd.clone(),
+                    command: env.display(cmd).to_owned(),
                 }
             })?)
         } else {
@@ -360,10 +371,9 @@ impl Task {
         };
 
         if !tracked {
-            self.action(lua, vars, command).await?;
+            self.action(lua, args, command, env).await?;
             return Ok(None);
         }
-        let file = Taskfile::get(&lua);
         let cache_error = |error| RunError::Cache {
             task: self.name.clone(),
             error,
@@ -378,7 +388,7 @@ impl Task {
 
         let invocation =
             Invocation::new(&args, variables.names.into_inner()).map_err(cache_error)?;
-        let fingerprint = invocation.fingerprint(&file, self);
+        let fingerprint = invocation.fingerprint(&file, self, &env);
         let reusable = fingerprint.is_some() && depends.is_some();
         let fingerprint = fingerprint.unwrap_or_default();
         let mut trace = Trace::default();
@@ -409,7 +419,7 @@ impl Task {
         };
 
         ACTIVE.with(|s| *s.trace.borrow_mut() = reusable.then_some(trace));
-        self.action(lua, vars, command).await?;
+        self.action(lua, args, command, env).await?;
         let Some(trace) = ACTIVE.with(|s| s.trace.take()) else {
             return Ok(None);
         };
@@ -445,8 +455,9 @@ impl Task {
     async fn action(
         self: &Arc<Self>,
         lua: Lua,
-        vars: HashMap<String, String>,
+        args: ResolvedArgs,
         command: Option<String>,
+        env: EnvironmentAdditions,
     ) -> Result<(), RunError> {
         match &self.run {
             TaskAction::None => Ok(()),
@@ -463,24 +474,28 @@ impl Task {
                     taskfile,
                     thread: thread.clone(),
                 };
-                thread
-                    .into_async::<()>((vars,))
-                    .map_err(map_err)?
-                    .await
-                    .map_err(map_err)
+                let vars = args.merge(env.variables());
+                let action = thread.into_async::<()>((vars,)).map_err(map_err)?;
+                dotenv::CURRENT.scope(env, action).await.map_err(map_err)
             }
             TaskAction::Shell(original_cmd) => {
-                self.run_shell(original_cmd, &command.unwrap()).await
+                self.run_shell(env.display(original_cmd), &command.unwrap(), &env)
+                    .await
             }
         }
     }
 
-    async fn run_shell(&self, original_cmd: &str, cmd: &str) -> Result<(), RunError> {
+    async fn run_shell(
+        &self,
+        original_cmd: &str,
+        cmd: &str,
+        env: &EnvironmentAdditions,
+    ) -> Result<(), RunError> {
         if !self.quiet {
-            println!("$ {cmd}");
+            println!("$ {original_cmd}");
         }
 
-        let code = shell::run_cmd(cmd, &self.working_dir)
+        let code = shell::run_cmd(cmd, &self.working_dir, env)
             .await
             .map_err(|error| RunError::Shell {
                 task: self.name.clone(),
@@ -503,16 +518,20 @@ impl Task {
 // Keep the names read by substitution so a dynamic child can be checked
 // against the environment without saving its argument values.
 struct Variables<'a> {
-    vars: &'a HashMap<String, String>,
+    args: &'a ResolvedArgs,
+    env: &'a EnvironmentAdditions,
     names: RefCell<Vec<String>>,
 }
 
 impl<'a> subst::VariableMap<'a> for Variables<'_> {
-    type Value = &'a String;
+    type Value = String;
 
     fn get(&'a self, key: &str) -> Option<Self::Value> {
+        if let Some(value) = self.args.get(key) {
+            return value.clone();
+        }
         self.names.borrow_mut().push(key.to_owned());
-        self.vars.get(key)
+        self.env.get(key)?.into_string().ok()
     }
 }
 

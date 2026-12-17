@@ -13,6 +13,7 @@ use super::{
     lua::{self, Module},
 };
 use crate::{
+    dotenv::EnvironmentAdditions,
     shell,
     task::{ResolvedArgs, Task, TaskAction, resolve_alias},
     taskfile::Taskfile,
@@ -93,8 +94,7 @@ pub(crate) struct Invocation {
 }
 
 impl Invocation {
-    pub fn new(args: &ResolvedArgs, mut variables: Vec<String>) -> io::Result<Self> {
-        variables.retain(|name| !args.contains(name));
+    pub fn new(args: &ResolvedArgs, variables: Vec<String>) -> io::Result<Self> {
         Ok(Self {
             args: digest(args)?,
             variables,
@@ -109,7 +109,12 @@ impl Invocation {
         }
     }
 
-    pub fn fingerprint(&self, file: &Taskfile, task: &Task) -> Option<String> {
+    pub fn fingerprint(
+        &self,
+        file: &Taskfile,
+        task: &Task,
+        env: &EnvironmentAdditions,
+    ) -> Option<String> {
         let mut environment = BTreeMap::new();
         for name in task
             .cache
@@ -117,7 +122,7 @@ impl Invocation {
             .flat_map(|c| &c.env)
             .chain(&self.variables)
         {
-            environment.insert(name, env::var_os(name).map(|v| v.into_encoded_bytes()));
+            environment.insert(name, env.get(name).map(|v| v.into_encoded_bytes()));
         }
         let action = match &task.run {
             TaskAction::Function(f) => (
@@ -200,7 +205,8 @@ impl Call {
             return Ok(false);
         };
         let old = &mut self.snapshot;
-        if self.invocation.fingerprint(file, &task).as_ref() != Some(&old.fingerprint) {
+        let env = EnvironmentAdditions::load(file, &task.dotenv)?;
+        if self.invocation.fingerprint(file, &task, &env).as_ref() != Some(&old.fingerprint) {
             return Ok(false);
         }
         if let Some(config) = &task.cache

@@ -54,6 +54,9 @@ pub enum RunError {
     #[error("running task `{task}`: {message}")]
     Arguments { task: String, message: String },
 
+    #[error("running task `{task}`: {error}")]
+    Dotenv { task: String, error: io::Error },
+
     #[error("running task `{task}`: {0}", lua_message(.error))]
     Lua { task: String, error: mlua::Error },
 
