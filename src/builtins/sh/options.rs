@@ -1,7 +1,8 @@
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
-use mlua::{Error, Lua, LuaSerdeExt, Result, Table, Value};
-use serde::Deserialize;
+use mlua::{Error, FromLua, Lua, LuaSerdeExt, Result, Table, Value};
+
+use crate::builtins::fs::LuaPath;
 
 #[derive(Default)]
 pub(super) enum Stream {
@@ -13,24 +14,28 @@ pub(super) enum Stream {
     File(Redirect),
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct Redirect {
-    pub file: String,
+    pub file: PathBuf,
     pub append: Option<bool>,
 }
 
 impl Stream {
     fn parse(lua: &Lua, name: &str, value: Value) -> Result<Self> {
-        if let Value::Table(_) = value {
-            let path: Redirect = lua.from_value(value)?;
-            if path.file.is_empty() || path.file.contains('\0') {
-                return Err(Error::runtime("sh: expected a valid redirect path"));
+        if let Value::Table(table) = value {
+            let file = table.raw_get::<LuaPath>("file")?.0;
+            let mut append = None;
+            for pair in table.pairs::<String, Value>() {
+                let (key, value) = pair?;
+                match key.as_str() {
+                    "file" => {}
+                    "append" if name != "stdin" => append = Some(lua.from_value(value)?),
+                    "append" => {
+                        return Err(Error::runtime("sh: append only applies to output files"));
+                    }
+                    _ => return Err(Error::runtime(format!("sh: unknown {name} option '{key}'"))),
+                }
             }
-            if name == "stdin" && path.append.is_some() {
-                return Err(Error::runtime("sh: append only applies to output files"));
-            }
-            return Ok(Self::File(path));
+            return Ok(Self::File(Redirect { file, append }));
         }
         let mode: String = lua.from_value(value)?;
         match mode.as_str() {
@@ -72,13 +77,7 @@ impl Options {
         for pair in table.pairs::<String, Value>() {
             let (name, value) = pair?;
             match name.as_str() {
-                "cwd" => {
-                    let path: String = lua.from_value(value)?;
-                    if path.is_empty() || path.contains('\0') {
-                        return Err(Error::runtime("sh: expected a valid cwd"));
-                    }
-                    opts.cwd = path.into();
-                }
+                "cwd" => opts.cwd = LuaPath::from_lua(value, lua)?.0,
                 "env" => opts.env = environment(value)?,
                 "inherit_env" => opts.inherit_env = lua.from_value(value)?,
                 "check" => opts.check = lua.from_value(value)?,

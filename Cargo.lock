@@ -85,6 +85,7 @@ dependencies = [
  "mlua",
  "notify",
  "process-wrap",
+ "same-file",
  "serde",
  "serde_json",
  "shlex",

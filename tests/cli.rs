@@ -532,3 +532,6 @@ mod watch;
 
 #[path = "cli/sh.rs"]
 mod sh;
+
+#[path = "cli/filesystem.rs"]
+mod filesystem;

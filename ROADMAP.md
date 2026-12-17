@@ -24,11 +24,11 @@
 - [x] Watch mode: rerun tasks when their inputs change
 - [x] Configure command execution with `sh(command, options)`
 - [x] Capture command output in Lua
+- [x] Builtin filesystem and path helpers
 
 ## Next
 
 - [ ] Write documentation for common use cases
-- [ ] Builtin filesystem and path helpers
 - [ ] Run shared dependencies once per invocation for equivalent arguments and context
 - [ ] JSON encoding and decoding
 - [ ] Cache diagnostics and task timings
