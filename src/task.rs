@@ -1,7 +1,9 @@
 mod args;
 mod execute;
+pub(crate) mod handle;
 mod shared;
 
+pub(crate) use execute::LiveRoot;
 pub(crate) use shared::Shared;
 
 pub use args::{Argument, ResolvedArgs, TaskArgs};

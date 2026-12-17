@@ -31,6 +31,7 @@ struct PreparedTask {
     target: String,
     args: ResolvedArgs,
     depends: Vec<PreparedTask>,
+    inbox: Option<super::handle::Inbox>,
 }
 
 impl PreparedTask {
@@ -68,6 +69,7 @@ impl PreparedTask {
             target,
             args,
             depends,
+            inbox: None,
         })
     }
 
@@ -127,6 +129,7 @@ impl PreparedTask {
             self.args,
             self.target.clone(),
             env,
+            self.inbox,
             depends,
         );
         if self.dependency || cached_lua {
@@ -144,6 +147,7 @@ impl PreparedTask {
         args: ResolvedArgs,
         target: String,
         env: EnvironmentAdditions,
+        inbox: Option<super::handle::Inbox>,
         depends: Option<Vec<Call>>,
     ) -> Result<Option<Call>, RunError> {
         let (locked, tracked) = ACTIVE.with(|s| (s.locked.get(), s.trace.borrow().is_some()));
@@ -153,24 +157,14 @@ impl PreparedTask {
             env: &env,
             names: RefCell::default(),
         };
-        let command = if let TaskAction::Shell(cmd) = &task.run {
-            Some(subst::substitute(cmd, &variables).map_err(|error| {
-                RunError::SubstitutionError {
-                    task: task.name.clone(),
-                    error,
-                    command: env.display(cmd).to_owned(),
-                }
-            })?)
-        } else {
-            None
-        };
+        let command = variables.command(&task)?;
 
         if file.options.explain && task.cache.is_none() {
             eprintln!("[cache] {}: disabled", task.name);
         }
 
         if !tracked {
-            task.action(args, command, env).await?;
+            task.action(args, command, env, inbox).await?;
             return Ok(None);
         }
 
@@ -214,6 +208,7 @@ impl PreparedTask {
             match lookup {
                 Lookup::Hit(hit) => {
                     if watch::active() {
+                        watch::outputs(&task.name, &hit.outputs);
                         hit.watch(file, &mut Scope::stack());
                     }
 
@@ -231,7 +226,7 @@ impl PreparedTask {
         ACTIVE.with(|s| *s.trace.borrow_mut() = reusable.then_some(trace));
         {
             let _writing = watch::writing(&task.name);
-            task.action(args, command, env).await?;
+            task.action(args, command, env, inbox).await?;
         }
 
         if let Some(entry) = &mut pending
@@ -240,6 +235,7 @@ impl PreparedTask {
             return Ok(None);
         }
 
+        Scope::finish_calls();
         let Some(trace) = ACTIVE.with(|s| s.trace.take()) else {
             if let Some(entry) = pending {
                 entry.explain("not saved (incomplete dependency trace)");
@@ -252,6 +248,9 @@ impl PreparedTask {
         } else {
             Some(Snapshot::from_trace(fingerprint, trace))
         };
+        if let Some(snapshot) = &result {
+            watch::outputs(&task.name, &snapshot.outputs);
+        }
         Ok(result.map(|s| invocation.finish(target, s)))
     }
 
@@ -284,9 +283,20 @@ impl Task {
         args: TaskArgs,
         target: String,
     ) -> Result<Option<Call>, RunError> {
-        let mut stack = Scope::stack();
-        let prepared = PreparedTask::new(self, &file.tasks, Some(args), target, &mut stack)?;
+        self.execute_with_inbox(file, args, target, None).await
+    }
 
+    pub(crate) async fn execute_with_inbox(
+        self: Arc<Self>,
+        file: &Arc<Taskfile>,
+        args: TaskArgs,
+        target: String,
+        inbox: Option<super::handle::Inbox>,
+    ) -> Result<Option<Call>, RunError> {
+        let mut stack = Scope::stack();
+        let mut prepared = PreparedTask::new(self, &file.tasks, Some(args), target, &mut stack)?;
+
+        prepared.inbox = inbox;
         if watch::active() {
             prepared.watch(file, &mut stack);
         }
@@ -299,6 +309,7 @@ impl Task {
         args: ResolvedArgs,
         command: Option<String>,
         env: EnvironmentAdditions,
+        inbox: Option<super::handle::Inbox>,
     ) -> Result<(), RunError> {
         ACTIVE.with(|s| s.outcome.set("ok"));
         match &self.run {
@@ -308,7 +319,7 @@ impl Task {
                 // call_async owns the Lua coroutine and cancels pending callbacks
                 // (including sh) when watch mode drops the invocation.
                 let vars = args.merge(env.variables());
-                let action = function.call_async::<()>(vars);
+                let action = super::handle::scope(inbox, function.call_async::<()>(vars));
                 CURRENT
                     .scope(self.clone(), dotenv::CURRENT.scope(env, action))
                     .await
@@ -318,7 +329,7 @@ impl Task {
                     })
             }
             TaskAction::Shell(original_cmd) => {
-                self.run_shell(env.display(original_cmd), &command.unwrap(), &env)
+                self.run_shell(env.display(original_cmd), &command.unwrap(), &env, inbox)
                     .await
             }
         }
@@ -329,12 +340,13 @@ impl Task {
         original_cmd: &str,
         cmd: &str,
         env: &EnvironmentAdditions,
+        inbox: Option<super::handle::Inbox>,
     ) -> Result<(), RunError> {
         if !self.quiet {
             println!("$ {original_cmd}");
         }
 
-        let code = shell::run_cmd(cmd, &self.working_dir, env)
+        let code = shell::run_cmd(cmd, &self.working_dir, env, inbox)
             .await
             .map_err(|error| RunError::Shell {
                 task: self.name.clone(),
@@ -366,6 +378,22 @@ struct Variables<'a> {
     names: RefCell<Vec<String>>,
 }
 
+impl Variables<'_> {
+    fn command(&self, task: &Task) -> Result<Option<String>, RunError> {
+        Ok(if let TaskAction::Shell(cmd) = &task.run {
+            Some(
+                subst::substitute(cmd, self).map_err(|error| RunError::SubstitutionError {
+                    task: task.name.clone(),
+                    error,
+                    command: self.env.display(cmd).to_owned(),
+                })?,
+            )
+        } else {
+            None
+        })
+    }
+}
+
 impl<'a> subst::VariableMap<'a> for Variables<'_> {
     type Value = String;
 
@@ -376,5 +404,90 @@ impl<'a> subst::VariableMap<'a> for Variables<'_> {
 
         self.names.borrow_mut().push(key.to_owned());
         self.env.get(key)?.into_string().ok()
+    }
+}
+
+// A live root owns its VM while a fresh workspace builds the next version.
+// Only dependencies use the cache here. A service must always start and
+// cannot hold a cache lock across subsequent rebuilds.
+pub(crate) struct LiveRoot {
+    pub file: Arc<Taskfile>,
+    pub task: Arc<Task>,
+    pub env: EnvironmentAdditions,
+    args: ResolvedArgs,
+    command: Option<String>,
+    signature: Option<String>,
+}
+
+impl LiveRoot {
+    pub async fn prepare(
+        file: &Arc<Taskfile>,
+        task: Arc<Task>,
+        args: TaskArgs,
+    ) -> Result<Self, RunError> {
+        let target = task.name.clone();
+        let prepared = PreparedTask::new(task, &file.tasks, Some(args), target, &mut Vec::new())?;
+        prepared.watch(file, &mut Vec::new());
+
+        let task = prepared.task;
+        ACTIVE
+            .scope(
+                Scope::for_task(&task),
+                PreparedTask::dependencies(file, prepared.depends, false),
+            )
+            .await?;
+
+        let args = prepared.args;
+        let env =
+            EnvironmentAdditions::load(file, &task.dotenv).map_err(|error| RunError::Dotenv {
+                task: task.name.clone(),
+                error,
+            })?;
+        let command = Variables {
+            args: &args,
+            env: &env,
+            names: RefCell::default(),
+        }
+        .command(&task)?;
+        let signature = match &task.run {
+            TaskAction::Function(f) => {
+                cache::signature(&file.lua, mlua::Value::Function(f.clone()))
+                    .or_else(|| Some(file.digest.to_string()))
+            }
+            _ => None,
+        };
+
+        Ok(Self {
+            file: file.clone(),
+            task,
+            args,
+            env,
+            command,
+            signature,
+        })
+    }
+
+    pub fn differs(&self, other: &Self) -> bool {
+        self.file.path != other.file.path
+            || self.task.name != other.task.name
+            || self.task.working_dir != other.task.working_dir
+            || self.args != other.args
+            || self.env != other.env
+            || self.command != other.command
+            || self.signature != other.signature
+    }
+
+    pub async fn run(&self, inbox: Option<super::handle::Inbox>) -> Result<(), RunError> {
+        ACTIVE
+            .scope(
+                Scope::for_task(&self.task),
+                self.task.action(
+                    self.args.clone(),
+                    self.command.clone(),
+                    self.env.clone(),
+                    inbox,
+                ),
+            )
+            .await
     }
 }

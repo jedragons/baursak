@@ -231,6 +231,12 @@ impl Files {
         Ok(())
     }
 
+    pub fn has_digests(&self) -> bool {
+        self.entries
+            .values()
+            .all(|record| !record.digest.is_empty())
+    }
+
     pub fn same_contents(&self, previous: &Self) -> bool {
         self.matches(previous, |new, old| new.digest == old.digest)
     }

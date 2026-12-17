@@ -76,7 +76,7 @@ fn entries(table: &Table) -> mlua::Result<Vec<(Vec<u8>, Value)>> {
     Ok(entries)
 }
 
-pub(super) fn signature(lua: &Lua, value: Value) -> Option<String> {
+pub(crate) fn signature(lua: &Lua, value: Value) -> Option<String> {
     let builtins = lua.app_data_ref::<Builtins>()?;
     let mut graph = Graph {
         lua,

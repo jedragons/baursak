@@ -77,7 +77,15 @@ impl Subcommand {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run_main().await {
+    let cleanup = watch::process::Cleanup::default();
+    let result = watch::process::CLEANUP
+        .scope(cleanup.clone(), run_main())
+        .await;
+    if let Err(error) = cleanup.wait().await {
+        eprintln!("error reaping children: {error}");
+        return ExitCode::FAILURE;
+    }
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
@@ -92,8 +100,10 @@ async fn run_main() -> Result<(), BaursakError> {
     std::env::set_current_dir(&cli.directory)
         .map_err(|e| BaursakError::io(e, format!("could not cd into {:?}", cli.directory)))?;
 
+    // Keep the large execution futures off the main stack. Lua callbacks
+    // such as JSON encoding need room to recurse on Windows debug builds.
     if cli.watch {
-        return watch::run(&cli).await;
+        return Box::pin(watch::run(&cli)).await;
     }
 
     if cli.subcommand.dump {
@@ -106,6 +116,17 @@ async fn run_main() -> Result<(), BaursakError> {
         return write_definitions().await;
     }
 
+    tokio::select! {
+        biased;
+        signal = tokio::signal::ctrl_c() => {
+            signal.map_err(|error| BaursakError::io(error, "Ctrl+C"))?;
+            Err(BaursakError::io(std::io::ErrorKind::Interrupted.into(), "interrupted"))
+        }
+        result = Box::pin(execute(&cli)) => result,
+    }
+}
+
+async fn execute(cli: &Cli) -> Result<(), BaursakError> {
     let workspace = Workspace::load(cli.file.as_deref(), cli.options).await?;
     if cli.subcommand.list {
         list_tasks(&workspace);

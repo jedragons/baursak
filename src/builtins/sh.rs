@@ -1,7 +1,7 @@
 mod options;
 mod streams;
 
-use std::{ffi::OsString, io, path::Path, process::ExitStatus};
+use std::{ffi::OsString, io, path::Path, process::ExitStatus, sync::Arc};
 
 use mlua::{Error, FromLua, Lua, Result, Table, Value};
 use tokio::process::Command;
@@ -10,59 +10,87 @@ use crate::{
     builtins::fs::LuaPath, dotenv::EnvironmentAdditions, shell, task, taskfile::Taskfile,
     watch::process,
 };
-use options::Options;
+use options::{Options, Stream};
+use task::handle::{self, Inbox};
 
-pub(super) async fn run(lua: Lua, (cmd, opts): (Value, Option<Table>)) -> Result<Table> {
+pub(super) async fn run(lua: Lua, (cmd, opts): (Value, Option<Table>)) -> Result<Value> {
     let opts = Options::parse(&lua, opts)?;
     let cwd = Taskfile::get(&lua).working_dir().join(&opts.cwd);
     let env = EnvironmentAdditions::current(&lua)?;
-    let (mut command, display) = prepare(&lua, cmd, &env)?;
+    let (program, display) = prepare(&lua, cmd, &env)?;
+    let background = opts.background;
+    let pipe = matches!(opts.stdin, Stream::Pipe);
+    let opts = Arc::new(opts);
+    let vm = lua.clone();
 
-    command.current_dir(&cwd);
-    if !opts.inherit_env {
-        command.env_clear();
-    }
-    for (name, value) in &opts.env {
-        match value {
-            Some(value) => command.env(name, value),
-            None => command.env_remove(name),
+    let launch = move |inbox| {
+        let mut command = match &program {
+            Program::Shell(cmd) => shell::shell_command(cmd, &env),
+            Program::Args(args) => {
+                let mut command = Command::new(&args[0]);
+                command.args(&args[1..]).envs(env.additions());
+                command
+            }
         };
+        let (opts, cwd, display, lua) = (opts.clone(), cwd.clone(), display.clone(), vm.clone());
+        async move {
+            command.current_dir(&cwd);
+            if !opts.inherit_env {
+                command.env_clear();
+            }
+            for (name, value) in &opts.env {
+                match value {
+                    Some(value) => command.env(name, value),
+                    None => command.env_remove(name),
+                };
+            }
+
+            if !task::CURRENT.try_with(|t| t.quiet).unwrap_or(false) {
+                println!("$ {display}");
+            }
+
+            let mut result = Outcome::default();
+            match result.execute(command, &cwd, &opts, inbox).await {
+                Ok(status) => result.exited(status),
+                Err(error) => result.error = Some(error.to_string()),
+            }
+
+            if opts.check
+                && let Some(message) = &result.error
+            {
+                return Err(Error::external(format!("command {display:?} {message}")));
+            }
+
+            result.into_table(&lua).map(Value::Table)
+        }
+    };
+
+    if background {
+        let child = handle::start(pipe, move |inbox| Box::pin(launch(inbox)));
+        tokio::task::yield_now().await;
+        return lua.create_userdata(child).map(Value::UserData);
     }
 
-    if !task::CURRENT.try_with(|t| t.quiet).unwrap_or(false) {
-        println!("$ {display}");
-    }
-
-    let mut result = Outcome::default();
-    match result.execute(command, &cwd, &opts).await {
-        Ok(status) => result.exited(status),
-        Err(error) => result.error = Some(error.to_string()),
-    }
-
-    if opts.check
-        && let Some(message) = &result.error
-    {
-        return Err(Error::external(format!("command {display:?} {message}")));
-    }
-
-    result.into_table(&lua)
+    launch(None).await
 }
 
-fn prepare(lua: &Lua, cmd: Value, env: &EnvironmentAdditions) -> Result<(Command, String)> {
+enum Program {
+    Shell(String),
+    Args(Vec<OsString>),
+}
+
+fn prepare(lua: &Lua, cmd: Value, env: &EnvironmentAdditions) -> Result<(Program, String)> {
     match cmd {
         Value::String(s) => {
             let cmd = s.to_str()?;
             if cmd.contains('\0') {
                 return Err(Error::runtime("sh: command contains NUL"));
             }
-            Ok((
-                shell::shell_command(&cmd, env),
-                env.display(&cmd).to_owned(),
-            ))
+            Ok((Program::Shell(cmd.to_owned()), env.display(&cmd).to_owned()))
         }
         Value::Table(table) => {
             let args = command_args(lua, table)?;
-            let Some((program, rest)) = args.split_first().filter(|(p, _)| !p.is_empty()) else {
+            let Some(_) = args.split_first().filter(|(p, _)| !p.is_empty()) else {
                 return Err(Error::runtime("sh: expected a program name"));
             };
 
@@ -72,9 +100,7 @@ fn prepare(lua: &Lua, cmd: Value, env: &EnvironmentAdditions) -> Result<(Command
             )
             .map_err(|_| Error::runtime("sh: argument contains NUL"))?;
 
-            let mut command = Command::new(program);
-            command.args(rest).envs(env.additions());
-            Ok((command, display))
+            Ok((Program::Args(args), display))
         }
         _ => Err(Error::runtime(
             "sh: expected a command string or argument list",
@@ -120,6 +146,7 @@ impl Outcome {
         mut command: Command,
         cwd: &Path,
         opts: &Options,
+        inbox: Option<Inbox>,
     ) -> io::Result<ExitStatus> {
         let pipes = streams::configure(&mut command, cwd, opts)?;
         let mut child = process::spawn_command(command, opts.timeout.is_some())?;
@@ -127,15 +154,27 @@ impl Outcome {
         let stdout = pipes.merged.or_else(|| child.stdout.take());
         let stderr = child.stderr.take();
 
-        let run = async {
+        let drain = async {
             // Drain both outputs while writing input. Waiting first can deadlock
             // as soon as the child fills either pipe.
             tokio::try_join!(
-                streams::write(stdin, opts.input.as_deref()),
                 streams::read(stdout, pipes.stdout_file, &mut self.stdout),
                 streams::read(stderr, pipes.stderr_file, &mut self.stderr),
             )?;
             child.wait().await
+        };
+        let run = async {
+            if let Some(inbox) = inbox {
+                tokio::pin!(drain);
+                tokio::select! {
+                    result = &mut drain => result,
+                    () = handle::forward(inbox, stdin.unwrap()) => drain.await,
+                }
+            } else {
+                let (status, ()) =
+                    tokio::try_join!(drain, streams::write(stdin, opts.input.as_deref()))?;
+                Ok(status)
+            }
         };
 
         let result = match opts.timeout {

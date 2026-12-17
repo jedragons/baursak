@@ -34,6 +34,7 @@ fn output_mode<'a>(
 
 pub(super) fn configure(command: &mut Command, cwd: &Path, opts: &Options) -> io::Result<Pipes> {
     command.stdin(match &opts.stdin {
+        Stream::Pipe => Stdio::piped(),
         _ if opts.input.is_some() => Stdio::piped(),
         Stream::Inherit => Stdio::inherit(),
         Stream::Null => Stdio::null(),
@@ -73,7 +74,7 @@ pub(super) fn configure(command: &mut Command, cwd: &Path, opts: &Options) -> io
         Stream::Inherit => {
             command.stderr(io::stdout());
         }
-        Stream::Stdout => unreachable!("stdout cannot redirect to itself"),
+        Stream::Pipe | Stream::Stdout => unreachable!("stdout cannot redirect to itself"),
     }
     Ok(pipes)
 }
@@ -84,7 +85,7 @@ fn output(cwd: &Path, stream: &Stream) -> io::Result<Stdio> {
         Stream::Null => Ok(Stdio::null()),
         Stream::Capture => Ok(Stdio::piped()),
         Stream::File(path) => Ok(open_output(cwd, path)?.into()),
-        Stream::Stdout => unreachable!("merged output handled separately"),
+        Stream::Pipe | Stream::Stdout => unreachable!("merged output handled separately"),
     }
 }
 

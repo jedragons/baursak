@@ -63,10 +63,19 @@ pub fn shell_command(cmd: &str, env: &EnvironmentAdditions) -> Command {
     command
 }
 
-pub async fn run_cmd(cmd: &str, cwd: &Path, env: &EnvironmentAdditions) -> io::Result<i32> {
+pub async fn run_cmd(
+    cmd: &str,
+    cwd: &Path,
+    env: &EnvironmentAdditions,
+    inbox: Option<crate::task::handle::Inbox>,
+) -> io::Result<i32> {
     let mut command = shell_command(cmd, env);
     command.current_dir(cwd);
-    let result = crate::watch::process::spawn(command)?.wait().await?;
+    if inbox.is_some() {
+        command.stdin(std::process::Stdio::piped());
+    }
+    let mut child = crate::watch::process::spawn(command)?;
+    let result = child.wait_with_input(inbox).await?;
 
     #[cfg(unix)]
     if let Some(signal) = result.signal() {

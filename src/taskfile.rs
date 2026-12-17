@@ -15,9 +15,11 @@ use crate::{
     task::{self, TaskMap},
 };
 
+pub(crate) type LuaLock = Arc<tokio::sync::Mutex<Weak<std::fs::File>>>;
+
 pub struct Taskfile {
     pub shared: task::Shared,
-    pub lua_lock: tokio::sync::Mutex<Weak<std::fs::File>>,
+    pub lua_lock: LuaLock,
     pub lua: Lua,
     pub path: PathBuf,
     pub dotenv: Mutex<Option<PathBuf>>,
@@ -50,7 +52,7 @@ impl Taskfile {
 
         let taskfile = Arc::new(Self {
             shared: task::Shared::default(),
-            lua_lock: Default::default(),
+            lua_lock: crate::watch::lua_lock(&directory),
             lua: Lua::new(),
             path,
             dotenv: Mutex::default(),
@@ -64,13 +66,16 @@ impl Taskfile {
 
         init_lua(&taskfile, package_path).map_err(WorkspaceError::CreatingLuaEnvironment)?;
 
-        taskfile
-            .lua
-            .load(contents)
-            .set_name(chunk_name)
-            .exec_async()
-            .await
-            .map_err(WorkspaceError::ExecutingScript)?;
+        task::handle::scope(
+            None,
+            taskfile
+                .lua
+                .load(contents)
+                .set_name(chunk_name)
+                .exec_async(),
+        )
+        .await
+        .map_err(WorkspaceError::ExecutingScript)?;
 
         Ok(taskfile)
     }
@@ -106,13 +111,11 @@ fn init_lua(taskfile: &Arc<Taskfile>, package_path: &str) -> mlua::Result<()> {
     // here would keep every old Lua VM alive through Taskfile::lua.
     lua.set_app_data(Arc::downgrade(taskfile));
 
-    if crate::watch::active() {
-        // Let the watcher poll for edits and Ctrl+C during CPU-bound Lua tasks.
-        lua.set_global_hook(
-            mlua::HookTriggers::new().every_nth_instruction(100_000),
-            |_, _| Ok(mlua::VmState::Yield),
-        )?;
-    }
+    // Give siblings, the watcher and Ctrl+C a turn even in CPU-bound Lua.
+    lua.set_global_hook(
+        mlua::HookTriggers::new().every_nth_instruction(100_000),
+        |_, _| Ok(mlua::VmState::Yield),
+    )?;
 
     lua.load_std_libs(StdLib::ALL_SAFE)?;
 

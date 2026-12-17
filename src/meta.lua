@@ -15,6 +15,7 @@
 ---@class TaskWatch
 ---@field patterns? PathLike[] Relative globs that force execution on change.
 ---@field force_restart? boolean Stop a busy invocation on change. Defaults to true.
+---@field on_reload? fun(handle: TaskHandle, changed: table<string, boolean>) Keep the root running during rebuilds. Keys are canonical task names with changed output contents, or executed tasks without outputs. Incompatible with force_restart.
 ---@field restart_on_exit? boolean|integer Restart a root shell task on any exit or one exit code. Defaults to false.
 
 ---@class Task
@@ -52,7 +53,34 @@ function alias(name, target) end
 ---@field file PathLike Relative paths resolve from the command's working directory.
 ---@field append? boolean Append instead of truncating. Only for output files.
 
+---An asynchronous child belongs to its caller. Returning joins outstanding
+---children and raises any child errors not observed with wait().
+---@class TaskHandle
+local TaskHandle = {}
+
+---@return boolean
+function TaskHandle:is_running() end
+
+---Raises on failure unless sh used check=false. Stopped tasks return nil.
+---@return ShResult? result Only sh returns a result table.
+function TaskHandle:wait() end
+
+---Cancel the task and its children.
+function TaskHandle:stop() end
+
+---Stop and start again with the same arguments.
+function TaskHandle:restart() end
+
+---Queue raw bytes for shell stdin or one message for a Lua task.
+---@param message string No newline is added.
+function TaskHandle:send(message) end
+
+---Suspend until a message arrives or a child exits.
+---@return string? message nil on child exit. Recheck is_running().
+function receive() end
+
 ---@class ShOptions
+---@field async? boolean Return a TaskHandle immediately. Defaults to false.
 ---@field cwd? PathLike Relative to the task's working directory.
 ---@field env? table<string, string|false> Set a variable or remove it with false.
 ---@field inherit_env? boolean Inherit the process and dotenv environment. Defaults to true.
@@ -60,7 +88,7 @@ function alias(name, target) end
 ---@field timeout? number Positive seconds, including fractions. Stops the process tree.
 ---@field input? string Bytes to send to stdin. Cannot be combined with stdin.
 ---@field capture? boolean Capture both output streams. Cannot be combined with stdout or stderr.
----@field stdin? "inherit"|"null"|ShFile
+---@field stdin? "inherit"|"null"|"pipe"|ShFile Use "pipe" with async=true for send().
 ---@field stdout? "inherit"|"null"|"capture"|ShFile
 ---@field stderr? "inherit"|"null"|"capture"|"stdout"|ShFile
 
@@ -75,7 +103,7 @@ function alias(name, target) end
 ---Run a shell string or execute an argument list directly. Streams default to inherit.
 ---@param command string|PathLike[]
 ---@param options? ShOptions
----@return ShResult
+---@return ShResult|TaskHandle
 function sh(command, options) end
 
 ---Run another task
@@ -95,7 +123,9 @@ function sh(command, options) end
 ---
 ---@param name string
 ---@param args? table<string|integer, string> Argument names or one-based positions.
-function run(name, args) end
+---@param options? {async?: boolean} Set async=true to start a child.
+---@return TaskHandle? handle Only returned for asynchronous calls.
+function run(name, args, options) end
 
 ---Checks if current platform is in the list of arguments
 ---

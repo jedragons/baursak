@@ -63,7 +63,10 @@ impl Workspace {
             .map_err(|e| WorkspaceError::ReadingScript(e, path))
     }
 
-    fn find_task(&self, name: Option<&str>) -> Result<(&Arc<Taskfile>, Arc<Task>), RunError> {
+    pub(crate) fn find_task(
+        &self,
+        name: Option<&str>,
+    ) -> Result<(&Arc<Taskfile>, Arc<Task>), RunError> {
         let Some(name) = name else {
             let file = self.taskfiles.first().ok_or(RunError::NoTasksDefined)?;
             let task = file.tasks.first_public().ok_or(RunError::NoTasksDefined)?;

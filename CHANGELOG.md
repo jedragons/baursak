@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
+- Use `watch.on_reload(handle, changed)` to keep a shell or Lua task running while dependencies rebuild, then send a message or restart it.
+- Start concurrent children with `sh(command, {async=true})` or `run(name, args, {async=true})`. Use the returned handle to wait, stop, restart or send messages.
 - Set `cache.depfile` to a Make-style file written by a shell or Lua action to track and watch discovered prerequisites alongside `cache.inputs`.
 - Read and write JSON with `json.decode` and `json.encode`. Use `json.null` for null values and `json.array()` for empty arrays.
 - Use `fs` and `fs.path()` for task-relative file operations, path composition, directory traversal and globbing. Pass paths directly to `sh` argument lists, working directories and redirections.

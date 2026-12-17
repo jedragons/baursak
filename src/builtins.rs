@@ -4,12 +4,12 @@ mod sh;
 
 use std::env;
 
-use mlua::{Lua, Result, Table, Value, Variadic};
+use mlua::{Lua, LuaSerdeExt, MultiValue, Result, Table, Value, Variadic};
 
 use crate::{
     cache::Scope,
     dotenv,
-    task::{Task, TaskArgs},
+    task::{Task, TaskArgs, handle},
     taskfile::Taskfile,
 };
 
@@ -20,6 +20,7 @@ pub fn add_builtins(lua: &Lua, t: &Table) -> Result<()> {
     t.set("task", lua.create_function(self::task)?)?;
     t.set("alias", lua.create_function(self::alias)?)?;
     t.set("sh", lua.create_async_function(sh::run)?)?;
+    t.set("receive", lua.create_async_function(handle::receive)?)?;
     t.set("run", lua.create_async_function(self::run)?)?;
     t.set("is_plat", lua.create_function(self::is_plat)?)?;
     t.set("has_cmd", lua.create_function(self::has_cmd)?)?;
@@ -53,32 +54,59 @@ fn alias(lua: &Lua, (name, target): (String, String)) -> Result<()> {
     Ok(())
 }
 
-async fn run(lua: Lua, (name, args): (String, Value)) -> Result<()> {
+async fn run(
+    lua: Lua,
+    (name, args, options): (String, Value, Option<Table>),
+) -> Result<MultiValue> {
+    let slot = Scope::reserve();
+    let mut background = false;
+    if let Some(options) = options {
+        for pair in options.pairs::<String, Value>() {
+            let (key, value) = pair?;
+            if key != "async" {
+                return Err(mlua::Error::runtime(format!("run: unknown option '{key}'")));
+            }
+            background = lua.from_value(value)?;
+        }
+    }
+
     let file = Taskfile::get(&lua);
-    let result = async {
-        let task = file.tasks.get(&name).ok_or_else(|| {
-            mlua::Error::external(format!("task `{name}` does not exist in current context"))
-        })?;
-        let args = TaskArgs::from_lua(args)
-            .map_err(|error| mlua::Error::external(format!("task `{name}`: {error}")))?;
+    let task = file.tasks.get(&name).ok_or_else(|| {
+        mlua::Error::external(format!("task `{name}` does not exist in current context"))
+    })?;
+    let args = TaskArgs::from_lua(args)
+        .map_err(|error| mlua::Error::external(format!("task `{name}`: {error}")))?;
 
-        task.execute(&file, args, name)
-            .await
-            .map_err(mlua::Error::external)
+    if background {
+        let child = handle::start(true, move |inbox| {
+            let (task, file, args, name, slot) = (
+                task.clone(),
+                file.clone(),
+                args.clone(),
+                name.clone(),
+                slot.clone(),
+            );
+            Box::pin(async move {
+                let call = task
+                    .execute_with_inbox(&file, args, name, inbox)
+                    .await
+                    .map_err(mlua::Error::external)?;
+                let _ = slot.set(call);
+                Ok(Value::Nil)
+            })
+        });
+        tokio::task::yield_now().await;
+        return Ok(MultiValue::from_vec(vec![Value::UserData(
+            lua.create_userdata(child)?,
+        )]));
     }
-    .await;
 
-    // Even a failed call caught by pcall makes the caller unsafe to cache.
-    match result {
-        Ok(call) => {
-            Scope::record(call);
-            Ok(())
-        }
-        Err(error) => {
-            Scope::record(None);
-            Err(error)
-        }
-    }
+    let call = task
+        .execute(&file, args, name)
+        .await
+        .map_err(mlua::Error::external)?;
+    let _ = slot.set(call);
+    Ok(MultiValue::new())
 }
 
 fn is_plat(_lua: &Lua, platforms: Variadic<String>) -> Result<bool> {
