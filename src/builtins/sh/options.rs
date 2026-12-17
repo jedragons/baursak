@@ -9,6 +9,7 @@ pub(super) enum Stream {
     #[default]
     Inherit,
     Null,
+    Pipe,
     Capture,
     Stdout,
     File(Redirect),
@@ -43,6 +44,7 @@ impl Stream {
         let mode: String = lua.from_value(value)?;
         match mode.as_str() {
             "inherit" => Ok(Self::Inherit),
+            "pipe" if name == "stdin" => Ok(Self::Pipe),
             "null" => Ok(Self::Null),
             "capture" if name != "stdin" => Ok(Self::Capture),
             "stdout" if name == "stderr" => Ok(Self::Stdout),
@@ -53,6 +55,7 @@ impl Stream {
 
 #[derive(Default)]
 pub(super) struct Options {
+    pub background: bool,
     pub cwd: PathBuf,
     pub env: BTreeMap<String, Option<String>>,
     pub inherit_env: bool,
@@ -80,6 +83,7 @@ impl Options {
         for pair in table.pairs::<String, Value>() {
             let (name, value) = pair?;
             match name.as_str() {
+                "async" => opts.background = lua.from_value(value)?,
                 "cwd" => opts.cwd = LuaPath::from_lua(value, lua)?.0,
                 "env" => opts.env = environment(value)?,
                 "inherit_env" => opts.inherit_env = lua.from_value(value)?,
@@ -101,6 +105,10 @@ impl Options {
 
         if opts.input.is_some() && table.contains_key("stdin")? {
             return Err(Error::runtime("sh: cannot combine input and stdin"));
+        }
+
+        if matches!(opts.stdin, Stream::Pipe) && !opts.background {
+            return Err(Error::runtime("sh: stdin='pipe' requires async=true"));
         }
 
         if capture {

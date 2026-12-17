@@ -10,7 +10,20 @@ use std::{
 use process_wrap::tokio::{ChildWrapper, CommandWrap};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
 
-use super::SESSION;
+use crate::task::handle::{Inbox, forward};
+
+tokio::task_local! {
+    pub static CLEANUP: Cleanup;
+    static MANAGED: ();
+}
+
+pub async fn managed<T>(future: impl Future<Output = T>) -> T {
+    MANAGED.scope((), future).await
+}
+
+pub async fn reap() -> io::Result<()> {
+    CLEANUP.with(Clone::clone).wait().await
+}
 
 type Process = Box<dyn ChildWrapper>;
 
@@ -41,10 +54,11 @@ pub fn spawn(command: Command) -> io::Result<Child> {
 
 /// A timeout needs the same tree-wide cancellation as watch mode.
 pub fn spawn_command(command: Command, timed: bool) -> io::Result<Child> {
-    let cleanup = SESSION.try_with(|s| s.borrow().children.clone()).ok();
+    let cleanup = (timed || super::active() || MANAGED.try_with(|_| ()).is_ok())
+        .then(|| CLEANUP.with(Clone::clone));
     let mut command = CommandWrap::from(command);
 
-    if timed || cleanup.is_some() {
+    if cleanup.is_some() {
         #[cfg(unix)]
         command.wrap(process_wrap::tokio::ProcessGroup::leader());
         #[cfg(windows)]
@@ -62,6 +76,17 @@ pub fn spawn_command(command: Command, timed: bool) -> io::Result<Child> {
 }
 
 impl Child {
+    pub async fn wait_with_input(&mut self, inbox: Option<Inbox>) -> io::Result<ExitStatus> {
+        if let Some(inbox) = inbox {
+            let input = forward(inbox, self.stdin.take().unwrap());
+            tokio::select! {
+                status = self.wait() => return status,
+                () = input => {}
+            }
+        }
+        self.wait().await
+    }
+
     pub async fn terminate(&mut self) -> io::Result<()> {
         // The command can exit between the deadline and the kill request.
         let _ = self.process.as_mut().unwrap().start_kill();

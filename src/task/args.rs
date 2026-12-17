@@ -70,7 +70,7 @@ impl Argument {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct TaskArgs {
     // Lua indices start at one. Keep holes so later values stay in position.
     positional: BTreeMap<usize, String>,

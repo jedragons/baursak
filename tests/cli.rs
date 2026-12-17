@@ -581,3 +581,6 @@ mod registration;
 
 #[path = "cli/json.rs"]
 mod json;
+
+#[path = "cli/handles.rs"]
+mod handles;

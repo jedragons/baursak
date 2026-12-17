@@ -30,9 +30,29 @@ pub(crate) struct Scope {
     pub locked: Cell<bool>,
     pub outcome: Cell<&'static str>,
     pub trace: RefCell<Option<Trace>>,
+    calls: RefCell<Vec<CallSlot>>,
 }
 
+pub(crate) type CallSlot = Arc<std::sync::OnceLock<Option<Call>>>;
+
 impl Scope {
+    // Reserve in invocation order, even when children finish out of order.
+    pub fn reserve() -> CallSlot {
+        let slot = CallSlot::default();
+        let _ = ACTIVE.try_with(|scope| {
+            if scope.trace.borrow().is_some() {
+                scope.calls.borrow_mut().push(slot.clone());
+            }
+        });
+        slot
+    }
+
+    pub fn finish_calls() {
+        for slot in ACTIVE.with(|scope| scope.calls.take()) {
+            Self::record(slot.get().cloned().flatten());
+        }
+    }
+
     pub fn stack() -> Vec<String> {
         ACTIVE
             .try_with(|scope| scope.stack.clone())
@@ -50,6 +70,7 @@ impl Scope {
 
         Self {
             stack,
+            calls: RefCell::default(),
             locked: Cell::new(locked),
             // A successful call that skipped both lookup and action reused a sibling's result.
             outcome: Cell::new("shared"),

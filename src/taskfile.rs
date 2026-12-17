@@ -64,13 +64,16 @@ impl Taskfile {
 
         init_lua(&taskfile, package_path).map_err(WorkspaceError::CreatingLuaEnvironment)?;
 
-        taskfile
-            .lua
-            .load(contents)
-            .set_name(chunk_name)
-            .exec_async()
-            .await
-            .map_err(WorkspaceError::ExecutingScript)?;
+        task::handle::scope(
+            None,
+            taskfile
+                .lua
+                .load(contents)
+                .set_name(chunk_name)
+                .exec_async(),
+        )
+        .await
+        .map_err(WorkspaceError::ExecutingScript)?;
 
         Ok(taskfile)
     }
@@ -106,13 +109,11 @@ fn init_lua(taskfile: &Arc<Taskfile>, package_path: &str) -> mlua::Result<()> {
     // here would keep every old Lua VM alive through Taskfile::lua.
     lua.set_app_data(Arc::downgrade(taskfile));
 
-    if crate::watch::active() {
-        // Let the watcher poll for edits and Ctrl+C during CPU-bound Lua tasks.
-        lua.set_global_hook(
-            mlua::HookTriggers::new().every_nth_instruction(100_000),
-            |_, _| Ok(mlua::VmState::Yield),
-        )?;
-    }
+    // Give siblings, the watcher and Ctrl+C a turn even in CPU-bound Lua.
+    lua.set_global_hook(
+        mlua::HookTriggers::new().every_nth_instruction(100_000),
+        |_, _| Ok(mlua::VmState::Yield),
+    )?;
 
     lua.load_std_libs(StdLib::ALL_SAFE)?;
 

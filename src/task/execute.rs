@@ -31,6 +31,7 @@ struct PreparedTask {
     target: String,
     args: ResolvedArgs,
     depends: Vec<PreparedTask>,
+    inbox: Option<super::handle::Inbox>,
 }
 
 impl PreparedTask {
@@ -68,6 +69,7 @@ impl PreparedTask {
             target,
             args,
             depends,
+            inbox: None,
         })
     }
 
@@ -127,6 +129,7 @@ impl PreparedTask {
             self.args,
             self.target.clone(),
             env,
+            self.inbox,
             depends,
         );
         if self.dependency || cached_lua {
@@ -144,6 +147,7 @@ impl PreparedTask {
         args: ResolvedArgs,
         target: String,
         env: EnvironmentAdditions,
+        inbox: Option<super::handle::Inbox>,
         depends: Option<Vec<Call>>,
     ) -> Result<Option<Call>, RunError> {
         let (locked, tracked) = ACTIVE.with(|s| (s.locked.get(), s.trace.borrow().is_some()));
@@ -170,7 +174,7 @@ impl PreparedTask {
         }
 
         if !tracked {
-            task.action(args, command, env).await?;
+            task.action(args, command, env, inbox).await?;
             return Ok(None);
         }
 
@@ -231,7 +235,7 @@ impl PreparedTask {
         ACTIVE.with(|s| *s.trace.borrow_mut() = reusable.then_some(trace));
         {
             let _writing = watch::writing(&task.name);
-            task.action(args, command, env).await?;
+            task.action(args, command, env, inbox).await?;
         }
 
         if let Some(entry) = &mut pending
@@ -240,6 +244,7 @@ impl PreparedTask {
             return Ok(None);
         }
 
+        Scope::finish_calls();
         let Some(trace) = ACTIVE.with(|s| s.trace.take()) else {
             if let Some(entry) = pending {
                 entry.explain("not saved (incomplete dependency trace)");
@@ -284,9 +289,20 @@ impl Task {
         args: TaskArgs,
         target: String,
     ) -> Result<Option<Call>, RunError> {
-        let mut stack = Scope::stack();
-        let prepared = PreparedTask::new(self, &file.tasks, Some(args), target, &mut stack)?;
+        self.execute_with_inbox(file, args, target, None).await
+    }
 
+    pub(crate) async fn execute_with_inbox(
+        self: Arc<Self>,
+        file: &Arc<Taskfile>,
+        args: TaskArgs,
+        target: String,
+        inbox: Option<super::handle::Inbox>,
+    ) -> Result<Option<Call>, RunError> {
+        let mut stack = Scope::stack();
+        let mut prepared = PreparedTask::new(self, &file.tasks, Some(args), target, &mut stack)?;
+
+        prepared.inbox = inbox;
         if watch::active() {
             prepared.watch(file, &mut stack);
         }
@@ -299,6 +315,7 @@ impl Task {
         args: ResolvedArgs,
         command: Option<String>,
         env: EnvironmentAdditions,
+        inbox: Option<super::handle::Inbox>,
     ) -> Result<(), RunError> {
         ACTIVE.with(|s| s.outcome.set("ok"));
         match &self.run {
@@ -308,7 +325,7 @@ impl Task {
                 // call_async owns the Lua coroutine and cancels pending callbacks
                 // (including sh) when watch mode drops the invocation.
                 let vars = args.merge(env.variables());
-                let action = function.call_async::<()>(vars);
+                let action = super::handle::scope(inbox, function.call_async::<()>(vars));
                 CURRENT
                     .scope(self.clone(), dotenv::CURRENT.scope(env, action))
                     .await
@@ -318,7 +335,7 @@ impl Task {
                     })
             }
             TaskAction::Shell(original_cmd) => {
-                self.run_shell(env.display(original_cmd), &command.unwrap(), &env)
+                self.run_shell(env.display(original_cmd), &command.unwrap(), &env, inbox)
                     .await
             }
         }
@@ -329,12 +346,13 @@ impl Task {
         original_cmd: &str,
         cmd: &str,
         env: &EnvironmentAdditions,
+        inbox: Option<super::handle::Inbox>,
     ) -> Result<(), RunError> {
         if !self.quiet {
             println!("$ {original_cmd}");
         }
 
-        let code = shell::run_cmd(cmd, &self.working_dir, env)
+        let code = shell::run_cmd(cmd, &self.working_dir, env, inbox)
             .await
             .map_err(|error| RunError::Shell {
                 task: self.name.clone(),

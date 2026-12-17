@@ -1,5 +1,6 @@
 mod args;
 mod execute;
+pub(crate) mod handle;
 mod shared;
 
 pub(crate) use shared::Shared;

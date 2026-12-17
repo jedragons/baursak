@@ -1,0 +1,156 @@
+use super::*;
+
+#[test]
+fn concurrent_lua_children_keep_arguments_context_and_trace_order() {
+    let dir = TempDir::new("async-run");
+    dir.write("input", "v1");
+    dir.write("first/.env", "BK_ASYNC=one");
+    dir.write("second/.env", "BK_ASYNC=two");
+    dir.write(
+        "baursak.lua",
+        r#"
+task("first", {
+    args={"async"}, working_dir="first", dotenv="first/.env",
+    run=function(args)
+        assert(args.async == "named")
+        assert(receive() == "done")
+        assert(os.getenv("BK_ASYNC") == "one")
+        fs.write("out", "one")
+    end,
+})
+task("second", {
+    working_dir="second", dotenv="second/.env",
+    run=function()
+        assert(os.getenv("BK_ASYNC") == "two")
+        fs.write("out", "two")
+    end,
+})
+task("parent", {
+    cache={inputs={"input"}},
+    run=function()
+        local a = run("first", {async="named"}, {async=true})
+        local b = run("second", nil, {async=true})
+        b:wait()
+        assert(a:is_running())
+        a:send("done")
+    end,
+})
+"#,
+    );
+    let out = bk_in(dir.path(), &["parent"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    for (path, expected) in [("first/out", "one"), ("second/out", "two")] {
+        assert_eq!(fs::read_to_string(dir.path().join(path)).unwrap(), expected);
+    }
+    let out = bk_in(dir.path(), &["parent"]);
+    assert!(
+        stdout(&out).contains("[cached] parent"),
+        "{} {}",
+        stdout(&out),
+        stderr(&out)
+    );
+}
+
+#[test]
+fn observed_and_unobserved_errors() {
+    let dir = TempDir::new("async-errors");
+    dir.write(
+        "baursak.lua",
+        r#"
+task("bad", function() error("broken child") end)
+task("caught", function()
+    local h = run("bad", {}, {async=true})
+    assert(not pcall(function() h:wait() end))
+end)
+task("ignored", function() run("bad", {}, {async=true}) end)
+"#,
+    );
+    let out = bk_in(dir.path(), &["caught"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let out = bk_in(dir.path(), &["ignored"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("broken child"), "{}", stderr(&out));
+}
+
+#[test]
+#[cfg(unix)]
+fn pipe_restart_early_exit_and_timeout() {
+    let dir = TempDir::new("async-pipe");
+    dir.write("baursak.lua", r#"
+task("main", function()
+    local h = sh("read line; printf %s \"$line\"", {async=true, stdin="pipe", capture=true, timeout=3})
+    h:send("a")
+    h:send("b\n")
+    assert(h:wait().stdout == "ab")
+    h:restart()
+    h:send("c\n")
+    assert(h:wait().stdout == "c")
+
+    local child = sh("sleep 0.1; exit 7", {async=true, check=false})
+    while child:is_running() do assert(receive() == nil) end
+    assert(child:wait().code == 7)
+    assert(sh("sleep 10", {async=true, check=false, timeout=0.1}):wait().timed_out)
+end)
+"#);
+    let out = bk_in(dir.path(), &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+#[test]
+#[cfg(unix)]
+fn stop_cancels_nested_commands() {
+    let dir = TempDir::new("async-stop");
+    dir.write(
+        "baursak.lua",
+        r#"
+task("worker", function()
+    sh("touch ready; (sleep 0.6; touch orphan) & wait", {async=true})
+end)
+task("main", function()
+    local child = run("worker", {}, {async=true})
+    sh("until test -e ready; do sleep 0.01; done", {timeout=3})
+    child:stop()
+    assert(not child:is_running())
+end)
+"#,
+    );
+    let out = bk_in(dir.path(), &["main"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    assert!(!dir.path().join("orphan").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn interrupt_stops_async_process_groups_without_watch() {
+    let dir = TempDir::new("async-interrupt");
+    dir.write(
+        "baursak.lua",
+        r#"
+task("main", function()
+    sh("touch ready; (sleep 1; touch orphan) & wait", {async=true})
+end)
+"#,
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bk"))
+        .current_dir(dir.path())
+        .spawn()
+        .unwrap();
+    for _ in 0..200 {
+        if dir.path().join("ready").exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(dir.path().join("ready").exists());
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(!child.wait().unwrap().success());
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(!dir.path().join("orphan").exists());
+}

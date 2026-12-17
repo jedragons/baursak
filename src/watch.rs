@@ -33,7 +33,6 @@ struct Session {
     force_restart: bool,
     forced: HashSet<String>,
     errors: mpsc::Sender<io::Error>,
-    children: process::Cleanup,
 }
 
 tokio::task_local! {
@@ -182,14 +181,13 @@ pub async fn run(cli: &Cli) -> Result<(), BaursakError> {
     loop {
         let (tx, rx) = mpsc::channel(1);
         let (errors, mut failures) = mpsc::channel(1);
-        let cleanup = process::Cleanup::default();
+
         let session = Session {
             paths: Paths::new(tx).map_err(watch_error)?,
             root: None,
             force_restart: true,
             forced,
             errors,
-            children: cleanup.clone(),
         };
 
         let next = tokio::select! {
@@ -199,7 +197,7 @@ pub async fn run(cli: &Cli) -> Result<(), BaursakError> {
             result = SESSION.scope(RefCell::new(session), run_once(cli, rx)) => result.map(Some),
         };
 
-        cleanup.wait().await.map_err(watch_error)?;
+        process::reap().await.map_err(watch_error)?;
         let Some(changes) = next.map_err(watch_error)? else {
             return Ok(());
         };
