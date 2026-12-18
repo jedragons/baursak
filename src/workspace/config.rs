@@ -145,7 +145,8 @@ impl Config {
         let path = if let Some(absolute) = selector.strip_prefix("//") {
             let (first, rest) = absolute.split_once('/').unwrap_or((absolute, ""));
             if let Some(expanded) = self.aliases.get(first) {
-                relative.push(expanded);
+                // Use native separators so aliases and glob workers share cache keys.
+                relative.extend(Path::new(expanded).components());
                 rest
             } else {
                 absolute
