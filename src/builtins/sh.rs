@@ -45,9 +45,9 @@ pub(super) async fn run(lua: Lua, (cmd, opts): (Value, Option<Table>)) -> Result
                 };
             }
 
-            if !task::CURRENT.try_with(|t| t.quiet).unwrap_or(false) {
-                println!("$ {display}");
-            }
+            task::CURRENT
+                .try_with(|task| crate::workspace::output::echo(task, &display))
+                .unwrap_or_else(|_| println!("$ {display}"));
 
             let mut result = Outcome::default();
             match result.execute(command, &cwd, &opts, inbox).await {

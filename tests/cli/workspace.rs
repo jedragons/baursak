@@ -223,3 +223,117 @@ fn shared_member_dependency_runs_once_but_explicit_calls_repeat() {
         assert_eq!(text.matches("shared-action").count(), count, "{text}");
     }
 }
+
+#[test]
+fn parallel_output_identifies_the_member_on_both_streams() {
+    let dir = course();
+    for member in ["other", "programming"] {
+        dir.write(
+            &format!("courses/{member}/baursak.lua"),
+            r#"
+            task("test", function()
+                print("first")
+                io.stderr:write("warning\n")
+                io.stdout:write("[//other:task] data\nlast")
+            end)
+            "#,
+        );
+    }
+
+    let run = |color: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_bk"));
+        cmd.current_dir(dir.path()).arg("//courses/*:test");
+        if color {
+            cmd.env_remove("NO_COLOR").env("CLICOLOR_FORCE", "1");
+        } else {
+            cmd.env("NO_COLOR", "1").env("CLICOLOR_FORCE", "1");
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        (stdout(&out), stderr(&out))
+    };
+
+    let (plain, errors) = run(false);
+    let (color, diagnostics) = run(true);
+    let mut colors = std::collections::BTreeSet::new();
+    for member in ["other", "programming"] {
+        let tag = format!("[//courses/{member}:test]");
+        for line in ["first", "[//other:task] data", "last"] {
+            assert!(
+                plain.lines().any(|s| s == format!("{tag} {line}")),
+                "{plain}"
+            );
+        }
+        assert!(
+            errors.lines().any(|s| s == format!("{tag} warning")),
+            "{errors}"
+        );
+        let style = color
+            .lines()
+            .find_map(|s| s.strip_suffix(&format!("{tag}\x1b[0m first")))
+            .unwrap();
+        assert!(style.starts_with("\x1b["), "{color:?}");
+        assert!(diagnostics.contains(&format!("{style}{tag}\x1b[0m warning")));
+        colors.insert(style);
+    }
+    assert_eq!(colors.len(), 2);
+}
+
+#[test]
+fn nested_calls_show_the_actual_project_once_and_keep_command_output_separate() {
+    let dir = course();
+    dir.write(
+        "baursak.lua",
+        r#"task("all", { depends = {"//courses/other:build"} })"#,
+    );
+    dir.write(
+        "courses/other/baursak.lua",
+        r#"
+        task("build", function()
+            run("//pm:compile", {}, {async=true}):wait()
+        end)
+    "#,
+    );
+    dir.write(
+        "courses/programming/baursak.lua",
+        r#"
+        task("compile", function()
+            sh("echo compiled")
+            print("done")
+        end)
+    "#,
+    );
+
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_bk"))
+            .current_dir(dir.path())
+            .env_remove("CLICOLOR_FORCE")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        stdout(&out)
+            .lines()
+            .map(|line| line.trim_end().to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        run(&["all"]),
+        [
+            "[//courses/programming:compile] $ echo compiled",
+            "[//courses/programming:compile] compiled",
+            "[//courses/programming:compile] done"
+        ]
+    );
+    for args in [&["//pm:compile"][..], &["-j", "1", "//courses/*:compile"]] {
+        assert_eq!(
+            run(args),
+            [
+                "[//courses/programming:compile] $ echo compiled",
+                "compiled",
+                "done"
+            ]
+        );
+    }
+}
