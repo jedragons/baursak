@@ -50,7 +50,55 @@ Commands:
       --list
       --definitions
       --dump
+      --doctor       Check declared tools for all tasks or one task and its dependencies
 ```
+
+# Checking tools
+
+Run `bk --doctor` to check every declared tool. It reports all failures and
+exits nonzero if any check fails. Install hints are printed as text. Baursak
+never installs tools or changes PATH. Ordinary tasks (including a task named
+`doctor`) and `--list` validate declarations without running checks.
+
+```lua
+tool("ninja")
+tool("typst", {
+    version = ">=0.15.0",
+    install = {
+        linux = "https://github.com/typst/typst/releases",
+        macos = "brew install typst",
+        windows = "winget install Typst.Typst",
+    },
+})
+tool("wasm target", {
+    check = function()
+        local result = sh({"rustup", "target", "list", "--installed"}, {capture = true})
+        return result.stdout:find("wasm32-unknown-unknown", 1, true) ~= nil
+    end,
+    install = "rustup target add wasm32-unknown-unknown",
+})
+
+task("docs", { tools = {"typst"}, run = "typst compile book.typ" })
+```
+
+By default, `tool` looks up the executable on PATH. With a Cargo-style
+SemVer requirement, it runs `--version` directly (10 second timeout) and
+reads the first whitespace-separated SemVer token like `1.2.3` or `v1.2.3`
+from stdout, then stderr. Use `=1.2.3` for an exact match. A custom `check`
+replaces the PATH lookup, must return a boolean and cannot specify `version`.
+Use a single string for a shared install hint or URL.
+
+`bk --doctor docs` loads the ordinary taskfile and checks only tools named
+by that task and its declared dependencies, following aliases. Declare each
+tool once. Task `tools` accepts a name or list of names. Dynamic `run()`
+calls are outside this filter.
+
+Doctor skips native builds. Top-level Lua still runs, so if your taskfile
+imports a native module, put declarations in `baursak/doctor.lua` (or
+`.baursak/doctor.lua`). At the same root, unfiltered `bk --doctor` loads
+that file alone, even without a taskfile. Add `require("doctor")` to
+`baursak.lua` to share declarations with tasks. For filtered checks, defer
+native imports to task actions. Use `-f` to choose a file explicitly.
 
 # Paths and native modules
 
@@ -68,7 +116,7 @@ library for `bk.exe`).
 
 A prebuilt module needs no setup. If present, `baursak/native/build.lua`
 (or its hidden counterpart) returns one task. Baursak checks it before
-evaluating the taskfile, including for `--list`, even if no module is used.
+evaluating the taskfile, including for `--list`, except in `--doctor` mode.
 For example, on Linux with Lua 5.5 headers on the include path:
 
 ```lua

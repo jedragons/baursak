@@ -30,6 +30,7 @@ pub struct Taskfile {
     pub options: RunOptions,
     pub directory: PathBuf,
     pub tasks: TaskMap,
+    pub tools: Mutex<Vec<crate::doctor::Tool>>,
     sources: Mutex<HashMap<String, Option<Vec<String>>>>,
 }
 
@@ -39,8 +40,9 @@ impl Taskfile {
         directory: PathBuf,
         package_path: &str,
         options: RunOptions,
+        doctor: bool,
     ) -> Result<Arc<Self>, WorkspaceError> {
-        let cpath = native::prepare(&path, &directory, package_path, options).await?;
+        let cpath = native::prepare(&path, &directory, package_path, options, doctor).await?;
         let (file, _) = Self::evaluate(path, directory, package_path, &cpath, options).await?;
         Ok(file)
     }
@@ -77,6 +79,7 @@ impl Taskfile {
             options,
             directory,
             tasks: TaskMap::default(),
+            tools: Mutex::default(),
             sources: Mutex::new(sources),
         });
 
@@ -92,6 +95,11 @@ impl Taskfile {
         )
         .await
         .map_err(WorkspaceError::ExecutingScript)?;
+
+        taskfile
+            .tasks
+            .validate_tools(&taskfile.tools.lock().unwrap())
+            .map_err(WorkspaceError::ExecutingScript)?;
 
         Ok((taskfile, values))
     }

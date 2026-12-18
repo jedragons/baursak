@@ -587,3 +587,6 @@ mod handles;
 
 #[path = "cli/native.rs"]
 mod native;
+
+#[path = "cli/doctor.rs"]
+mod doctor;

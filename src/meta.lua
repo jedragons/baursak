@@ -26,6 +26,7 @@
 ---@field description string|nil
 ---@field aliases string|string[]|nil
 ---@field depends string[]|nil
+---@field tools? string|string[] Declared tool names for bk --doctor <task>.
 ---@field args? (string|TaskArgument)[] Required arguments come first. Omit for unrestricted calls, or use {} to accept none.
 ---@field public private boolean|nil
 ---@field quiet boolean|nil
@@ -37,6 +38,21 @@ local Task = {}
 ---Inherited variables always win, including empty values.
 ---@param path PathLike
 function dotenv(path) end
+
+---@class ToolInstall
+---@field linux? string
+---@field macos? string
+---@field windows? string
+
+---@class ToolOptions
+---@field version? string Cargo-style SemVer requirement for --version.
+---@field install? string|ToolInstall Hint printed on failure.
+---@field check? fun():boolean Replaces PATH lookup. Cannot be combined with version.
+
+---Declare a tool to check only with bk --doctor.
+---@param name string
+---@param options? ToolOptions
+function tool(name, options) end
 
 ---Define a new task. Unknown fields raise an error. The definition table is left intact.
 ---@param name string
