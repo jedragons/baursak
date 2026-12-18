@@ -9,6 +9,7 @@ use crate::{errors::BaursakError, task::TaskAction, workspace::Workspace};
 
 mod builtins;
 mod cache;
+mod doctor;
 mod dotenv;
 mod errors;
 mod shell;
@@ -69,6 +70,10 @@ struct Subcommand {
 
     #[arg(long, help_heading = Self::HEADING)]
     dump: bool,
+
+    /// Check declared tools for all tasks or one task and its dependencies
+    #[arg(long, help_heading = Self::HEADING, conflicts_with_all = ["watch", "rerun", "explain", "timings", "args"])]
+    doctor: bool,
 }
 
 impl Subcommand {
@@ -135,6 +140,11 @@ async fn run_main() -> Result<(), BaursakError> {
 
 async fn execute(cli: &Cli) -> Result<(), BaursakError> {
     let workspace = Workspace::load(cli, false).await?;
+    if cli.subcommand.doctor {
+        let task = cli.task.as_ref().map(|_| workspace.task()).transpose()?;
+        return doctor::run(&workspace.file, task).await;
+    }
+
     if cli.subcommand.list {
         list_tasks(&workspace);
     } else {

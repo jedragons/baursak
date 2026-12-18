@@ -24,6 +24,7 @@ mlua-sys = "0.14"
 notify = "9"
 process-wrap = { version = "11", features = ["tokio1"] }
 same-file = "1"
+semver = "1"
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 shlex = "2.0.1"

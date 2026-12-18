@@ -41,6 +41,20 @@ impl TaskMap {
         self.tasks.write().unwrap().push(Arc::new(task));
     }
 
+    pub fn validate_tools(&self, tools: &[crate::doctor::Tool]) -> mlua::Result<()> {
+        for task in self.tasks.read().unwrap().iter() {
+            for name in &task.tools {
+                if !tools.iter().any(|tool| &tool.name == name) {
+                    return Err(Error::runtime(format!(
+                        "task '{}': undeclared tool '{name}'",
+                        task.name
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn first_public(&self) -> Option<Arc<Task>> {
         self.tasks
             .read()
@@ -80,33 +94,33 @@ impl TaskAction {
     }
 }
 
-fn parse_aliases(value: Value) -> mlua::Result<Vec<String>> {
+fn parse_names(value: Value, label: &str) -> mlua::Result<Vec<String>> {
     let invalid = || Error::runtime("expected a string or list of strings");
-    let aliases = match value {
-        Value::String(alias) => vec![alias.to_string_lossy()],
+    let names = match value {
+        Value::String(name) => vec![name.to_string_lossy()],
         Value::Table(table) => {
-            let mut aliases = Vec::new();
+            let mut names = Vec::new();
 
             for entry in table.sequence_values::<Value>() {
-                let Value::String(alias) = entry? else {
+                let Value::String(name) = entry? else {
                     return Err(invalid());
                 };
-                aliases.push(alias.to_string_lossy());
+                names.push(name.to_string_lossy());
             }
 
-            if table.pairs::<Value, Value>().count() != aliases.len() {
+            if table.pairs::<Value, Value>().count() != names.len() {
                 return Err(invalid());
             }
-            aliases
+            names
         }
         _ => return Err(invalid()),
     };
 
-    if aliases.iter().any(String::is_empty) {
-        return Err(Error::runtime("task alias cannot be empty"));
+    if names.iter().any(String::is_empty) {
+        return Err(Error::runtime(format!("task {label} cannot be empty")));
     }
 
-    Ok(aliases)
+    Ok(names)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -115,6 +129,7 @@ pub struct Task {
     pub description: Option<String>,
     pub run: TaskAction,
     pub depends: Vec<String>,
+    pub tools: Vec<String>,
     pub args: Option<Vec<Argument>>,
     pub aliases: Vec<String>,
     pub private: bool,
@@ -172,7 +187,7 @@ impl Task {
 
         // Preserve the fields that can inherit Lua defaults through __index.
         if table.metatable().is_some() {
-            for key in ["dotenv", "watch", "run", "aliases", "args"] {
+            for key in ["dotenv", "watch", "run", "aliases", "args", "tools"] {
                 if table.raw_get::<Value>(key)?.is_nil()
                     && let Some(value) = table.get::<Option<Value>>(key)?
                 {
@@ -200,7 +215,8 @@ impl Task {
     fn set_field(&mut self, lua: &Lua, key: &str, value: Value) -> mlua::Result<()> {
         match key {
             "run" => self.run = TaskAction::parse(value)?,
-            "aliases" => self.aliases = parse_aliases(value)?,
+            "aliases" => self.aliases = parse_names(value, "alias")?,
+            "tools" => self.tools = parse_names(value, "tool")?,
             "args" => self.args = Some(Argument::parse_list(lua, value)?),
             "depends" => self.depends = lua.from_value(value)?,
             "description" => {

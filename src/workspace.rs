@@ -28,7 +28,7 @@ pub struct Workspace {
 
 impl Workspace {
     pub async fn load(cli: &Cli, live: bool) -> Result<Self, BaursakError> {
-        let locations = discover_taskfiles(cli.file.as_deref(), &cli.directory).await?;
+        let locations = discover_taskfiles(cli).await?;
         let mut found_private = false;
 
         for (i, location) in locations.iter().enumerate() {
@@ -51,6 +51,7 @@ impl Workspace {
                 location.directory.clone(),
                 &package_path,
                 cli.options,
+                cli.subcommand.doctor,
             )
             .await?;
 
@@ -85,7 +86,7 @@ impl Workspace {
     }
 
     pub async fn read_current_file(cli: &Cli) -> Result<String, WorkspaceError> {
-        let path = discover_taskfiles(cli.file.as_deref(), &cli.directory)
+        let path = discover_taskfiles(cli)
             .await?
             .into_iter()
             .next()
@@ -127,10 +128,10 @@ async fn resolve_specified_file(leaf: &Path) -> Result<TaskfileLocation, Workspa
     }
 
     let parent = file.parent().expect("file should always have parent");
-    let directory = if BAURSAK_DIRS
-        .iter()
-        .any(|dir| file.ends_with(Path::new(dir).join("tasks.lua")))
-    {
+    let directory = if BAURSAK_DIRS.iter().any(|dir| {
+        file.ends_with(Path::new(dir).join("tasks.lua"))
+            || file.ends_with(Path::new(dir).join("doctor.lua"))
+    }) {
         parent.parent().unwrap()
     } else {
         parent
@@ -140,23 +141,23 @@ async fn resolve_specified_file(leaf: &Path) -> Result<TaskfileLocation, Workspa
     Ok(TaskfileLocation { file, directory })
 }
 
-async fn discover_taskfiles(
-    file: Option<&Path>,
-    start: &Path,
-) -> Result<Vec<TaskfileLocation>, WorkspaceError> {
+async fn discover_taskfiles(cli: &Cli) -> Result<Vec<TaskfileLocation>, WorkspaceError> {
     let mut locations = Vec::new();
-    let start_dir = match file {
+    let start_dir = match cli.file.as_deref() {
         Some(file) => {
             let initial = resolve_specified_file(file).await?;
             let dir = initial.directory.clone();
             locations.push(initial);
             dir
         }
-        None => start.to_owned(),
+        None => cli.directory.clone(),
     };
 
+    // A standalone doctor can run before the ordinary taskfile is loadable.
+    let standalone = cli.subcommand.doctor && cli.task.is_none();
     for dir in start_dir.ancestors() {
-        for candidate in BAURSAK_FILES {
+        let doctors = ["baursak/doctor.lua", ".baursak/doctor.lua"];
+        for candidate in doctors.iter().filter(|_| standalone).chain(BAURSAK_FILES) {
             let file = dir.join(candidate);
             if fs::try_exists(&file).await.unwrap_or(false) {
                 let loc = TaskfileLocation {
@@ -218,7 +219,7 @@ async fn build_package_path(
 
     dirs.iter()
         .flat_map(|dir| [dir.join("?.lua"), dir.join("?").join("init.lua")])
-        .map(|p| p.to_string_lossy().into_owned())
+        .map(crate::taskfile::module_pattern)
         .collect::<Vec<_>>()
         .join(";")
 }
