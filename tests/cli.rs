@@ -590,3 +590,6 @@ mod native;
 
 #[path = "cli/doctor.rs"]
 mod doctor;
+
+#[path = "cli/workspace.rs"]
+mod workspace;

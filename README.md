@@ -44,14 +44,41 @@ Options:
       --explain                Explain cache decisions on stderr
       --timings                Show task durations including dependencies on stderr
   -w, --watch                  Watch for changes and rerun the task
+      --all                    List public tasks from every workspace member
+  -j, --jobs <JOBS>            Maximum concurrent projects in a workspace glob [default: 4]
   -h, --help                   Print help
 
 Commands:
       --list
+      --members      List workspace members without evaluating their taskfiles
       --definitions
       --dump
       --doctor       Check declared tools for all tasks or one task and its dependencies
 ```
+
+# Workspaces
+
+Create `baursak/workspace.lua` at the repository root. Each matching directory
+with a taskfile is a member. The root can have its own tasks.
+
+```lua
+return {
+    members = { "courses/*", "courses/*/practice-*", "!courses/archive" },
+    aliases = { pm = "courses/programming" },
+}
+```
+
+```sh
+bk --members
+bk --list --all
+bk //pm/practice-4:build
+bk '//courses/**:report-all'
+```
+
+A bare name searches up to the workspace root. Qualified names select one
+project exactly. Use `:build` for the nearest project, `../:report` for its
+parent directory and `//:check` for the root. See [workspace examples](docs/workspaces.md)
+for dependencies, shared modules and tool checks.
 
 # Checking tools
 

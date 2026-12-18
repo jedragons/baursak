@@ -115,6 +115,13 @@ impl PreparedTask {
         let locked = ACTIVE.with(|s| s.locked.get());
         let depends = Self::dependencies(file, self.depends, locked).await?;
         let task = self.task;
+        if matches!(task.run, TaskAction::Member) {
+            crate::workspace::invoke(&task.name, self.args.unbound(), self.inbox, self.dependency)
+                .await?;
+            // The remote task owns its cache. Never save an incomplete local trace.
+            return Ok(None);
+        }
+
         let env =
             EnvironmentAdditions::load(file, &task.dotenv).map_err(|error| RunError::Dotenv {
                 task: task.name.clone(),
@@ -132,6 +139,7 @@ impl PreparedTask {
             self.inbox,
             depends,
         );
+        let action = crate::workspace::shared_action(file, &task.name, action);
         if self.dependency || cached_lua {
             file.shared
                 .run(file, &task.name, self.target, context, action)
@@ -314,6 +322,9 @@ impl Task {
         ACTIVE.with(|s| s.outcome.set("ok"));
         match &self.run {
             TaskAction::None => Ok(()),
+            TaskAction::Member => {
+                crate::workspace::invoke(&self.name, args.unbound(), inbox, false).await
+            }
             TaskAction::Alias(_) => unreachable!("aliases are resolved before execution"),
             TaskAction::Function(function) => {
                 // call_async owns the Lua coroutine and cancels pending callbacks

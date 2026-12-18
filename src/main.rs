@@ -21,7 +21,7 @@ mod workspace;
 
 const META_FILE: &str = include_str!("meta.lua");
 
-#[derive(Debug, clap::Parser)]
+#[derive(Debug, Clone, clap::Parser)]
 struct Cli {
     #[arg(long, short, default_value = ".")]
     directory: PathBuf,
@@ -35,6 +35,20 @@ struct Cli {
     /// Watch for changes and rerun the task
     #[arg(short, long, conflicts_with_all = ["list", "dump", "definitions"])]
     watch: bool,
+
+    /// List public tasks from every workspace member
+    #[arg(long, requires = "list")]
+    all: bool,
+
+    /// Maximum concurrent projects in a workspace glob
+    #[arg(short, long, default_value = "4")]
+    jobs: std::num::NonZeroUsize,
+
+    #[arg(long, hide = true)]
+    workspace_request: Option<String>,
+
+    #[arg(skip)]
+    exact: bool,
 
     task: Option<String>,
 
@@ -59,11 +73,15 @@ struct RunOptions {
     timings: bool,
 }
 
-#[derive(clap::Args, Debug, Default)]
+#[derive(clap::Args, Clone, Debug, Default)]
 #[group(multiple = false)]
 struct Subcommand {
     #[arg(long, help_heading = Self::HEADING)]
     list: bool,
+
+    /// List workspace members without evaluating their taskfiles
+    #[arg(long, help_heading = Self::HEADING, conflicts_with_all = ["task","watch","file"])]
+    members: bool,
 
     #[arg(long, help_heading = Self::HEADING)]
     definitions: bool,
@@ -92,6 +110,7 @@ async fn main() -> ExitCode {
     }
     match result {
         Ok(()) => ExitCode::SUCCESS,
+        Err(BaursakError::NoMatch) => ExitCode::from(3),
         Err(error) => {
             eprintln!("{error}");
             ExitCode::FAILURE
@@ -112,20 +131,21 @@ async fn run_main() -> Result<(), BaursakError> {
         *file = cli.directory.join(&*file);
     }
 
-    // Keep the large execution futures off the main stack. Lua callbacks
-    // such as JSON encoding need room to recurse on Windows debug builds.
+    if cli.subcommand.definitions {
+        return write_definitions().await;
+    }
+
+    Box::pin(workspace::enter(cli)).await
+}
+
+async fn run_cli(cli: &Cli) -> Result<(), BaursakError> {
     if cli.watch {
-        return Box::pin(watch::run(&cli)).await;
+        return Box::pin(watch::run(cli)).await;
     }
 
     if cli.subcommand.dump {
-        let contents = Workspace::read_current_file(&cli).await?;
-        print!("{contents}");
+        print!("{}", Workspace::read_current_file(cli).await?);
         return Ok(());
-    }
-
-    if cli.subcommand.definitions {
-        return write_definitions().await;
     }
 
     tokio::select! {
@@ -134,15 +154,19 @@ async fn run_main() -> Result<(), BaursakError> {
             signal.map_err(|error| BaursakError::io(error, "Ctrl+C"))?;
             Err(BaursakError::io(std::io::ErrorKind::Interrupted.into(), "interrupted"))
         }
-        result = Box::pin(execute(&cli)) => result,
+        result = Box::pin(execute(cli)) => result,
     }
 }
 
 async fn execute(cli: &Cli) -> Result<(), BaursakError> {
+    if let Some(result) = workspace::bulk(cli).await {
+        return result;
+    }
+
     let workspace = Workspace::load(cli, false).await?;
     if cli.subcommand.doctor {
         let task = cli.task.as_ref().map(|_| workspace.task()).transpose()?;
-        return doctor::run(&workspace.file, task).await;
+        return doctor::run(cli, &workspace.file, task).await;
     }
 
     if cli.subcommand.list {

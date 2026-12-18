@@ -380,7 +380,7 @@ fn digest(value: impl Serialize) -> io::Result<String> {
 
 // Never occupy a blocking-pool thread waiting for another task's lock.
 // That task may itself need the pool to finish saving.
-async fn lock(path: &Path) -> io::Result<File> {
+pub(crate) async fn lock(path: &Path) -> io::Result<File> {
     let lock_path = path.with_extension("lock");
     let file = spawn_blocking(move || {
         fs::create_dir_all(lock_path.parent().unwrap())?;
