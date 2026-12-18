@@ -122,6 +122,24 @@ impl Taskfile {
     }
 }
 
+pub(crate) fn module_pattern(path: PathBuf) -> String {
+    let pattern = path.to_string_lossy();
+    if cfg!(windows) {
+        return windows_module_pattern(&pattern);
+    }
+    pattern.into_owned()
+}
+
+// Lua replaces every '?' in a search pattern, including the one in the
+// verbatim prefix returned by Windows when canonicalizing an explicit -f.
+fn windows_module_pattern(pattern: &str) -> String {
+    if let Some(share) = pattern.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{share}");
+    }
+
+    pattern.strip_prefix(r"\\?\").unwrap_or(pattern).to_owned()
+}
+
 fn init_lua(taskfile: &Arc<Taskfile>, package_path: &str, cpath: &str) -> mlua::Result<()> {
     let lua = &taskfile.lua;
 
@@ -164,4 +182,20 @@ fn extract_doc_comment(lines: &[String], line: usize) -> Option<String> {
         .filter(|l| !l.is_empty() && !l.starts_with('@'))
         .last()
         .map(str::to_owned)
+}
+
+#[test]
+fn windows_patterns_keep_only_the_module_placeholder() {
+    assert_eq!(
+        windows_module_pattern(r"\\?\C:\project\?.lua"),
+        r"C:\project\?.lua"
+    );
+    assert_eq!(
+        windows_module_pattern(r"\\?\UNC\server\share\native\?.dll"),
+        r"\\server\share\native\?.dll"
+    );
+    assert_eq!(
+        windows_module_pattern(r"C:\project\?\init.lua"),
+        r"C:\project\?\init.lua"
+    );
 }

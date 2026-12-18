@@ -32,7 +32,7 @@ pub(super) async fn prepare(
                 .iter()
                 .map(move |suffix| dir.join(format!("?.{suffix}")))
         })
-        .map(|path| path.to_string_lossy().into_owned())
+        .map(super::module_pattern)
         .collect::<Vec<_>>()
         .join(";");
 

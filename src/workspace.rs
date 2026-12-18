@@ -219,7 +219,7 @@ async fn build_package_path(
 
     dirs.iter()
         .flat_map(|dir| [dir.join("?.lua"), dir.join("?").join("init.lua")])
-        .map(|p| p.to_string_lossy().into_owned())
+        .map(crate::taskfile::module_pattern)
         .collect::<Vec<_>>()
         .join(";")
 }
