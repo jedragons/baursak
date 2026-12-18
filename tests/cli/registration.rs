@@ -60,11 +60,11 @@ task("broken", { rnu = "echo typo" })
 }
 
 #[test]
-fn mixed_paths_and_strings_respect_each_settings_base_directory() {
+fn mixed_paths_and_strings_respect_the_taskfile_root() {
     let dir = TempDir::new("path-settings");
     dir.write("env/shared", "BK_PATH_TEST_MODE=shared");
     dir.write("env/local", "BK_PATH_TEST_MODE=local");
-    dir.write("work/src/data", "abc");
+    dir.write("src/data", "abc");
     dir.write(
         "baursak.lua",
         r#"
@@ -79,7 +79,6 @@ task("shared", {
 })
 
 task("build", {
-    working_dir = fs.path("work"),
     dotenv = env / "local",
     watch = { patterns = patterns, force_restart = false },
     cache = { inputs = patterns, outputs = { fs.path("result") } },
@@ -102,15 +101,15 @@ assert(patterns[1] == source / "**")
         stdout(&out)
     };
 
-    let result = dir.path().join("work/result");
+    let result = dir.path().join("result");
     assert_eq!(run("shared").trim(), "shared");
     assert!(!run("build").contains("[cached]"));
     assert_eq!(fs::read_to_string(&result).unwrap(), "localabc");
 
-    dir.write("work/src/ignored", "skip");
+    dir.write("src/ignored", "skip");
     assert!(run("build").contains("[cached]"));
 
-    dir.write("work/src/data", "edited");
+    dir.write("src/data", "edited");
     assert!(!run("build").contains("[cached]"));
     assert_eq!(fs::read_to_string(&result).unwrap(), "localedited");
 }

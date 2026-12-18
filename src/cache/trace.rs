@@ -192,7 +192,7 @@ impl Invocation {
                 &task.aliases,
                 &task.args,
                 &task.depends,
-                &task.working_dir,
+                &file.directory,
                 task.private,
                 task.quiet,
                 &task.cache,
@@ -302,7 +302,7 @@ impl Call {
 
         if let Some(config) = &task.cache
             // A failed or interrupted independent run removes its entry.
-            && (!super::entry_path(file, &task)?.is_file() || !config.verify_files(&task, old)?)
+            && (!super::entry_path(file, &task)?.is_file() || !config.verify_files(file, old)?)
         {
             return Ok(false);
         }
@@ -312,8 +312,8 @@ impl Call {
 }
 
 impl Config {
-    fn verify_files(&self, task: &Task, old: &mut Snapshot) -> io::Result<bool> {
-        let cwd = &task.working_dir;
+    fn verify_files(&self, file: &Taskfile, old: &mut Snapshot) -> io::Result<bool> {
+        let cwd = &file.directory;
 
         if !old.discovered.refresh(cwd, self.hash)? {
             return Ok(false);

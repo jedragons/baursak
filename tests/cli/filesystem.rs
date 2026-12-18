@@ -15,7 +15,7 @@ fn invoke(dir: &TempDir, script: &str) -> String {
 #[test]
 fn immutable_paths_and_task_relative_io() {
     let dir = TempDir::new("paths");
-    dir.write("work/file", "test");
+    dir.write("file", "test");
     invoke(
         &dir,
         r#"
@@ -41,10 +41,9 @@ assert(fs.path(tostring(sprite)) == sprite)
 assert(not sprite:is_absolute() and sprite:absolute() == root / sprite)
 
 task("test", {
-    working_dir = "work",
     run = function()
-        assert(fs.cwd() == root / "work")
-        assert(assets:absolute() == root / "work" / assets)
+        assert(fs.cwd() == root)
+        assert(assets:absolute() == root / assets)
         assert(fs.path("file"):resolve():read() == "test")
         sprite.parent:mkdir({ parents = true })
         fs.mkdir(sprite.parent, { exist_ok = true })
@@ -62,9 +61,8 @@ task("test", {
 })
 "#,
     );
-    assert!(!dir.path().join("assets").exists());
     assert_eq!(
-        fs::read(dir.path().join("work/assets/sprites/hero.big.aseprite")).unwrap(),
+        fs::read(dir.path().join("assets/sprites/hero.big.aseprite")).unwrap(),
         b"a\0\xffbc"
     );
 }
@@ -165,9 +163,8 @@ task("child", function() io.write(io.read("a")) end)
         &dir,
         r#"
 task("test", {
-    working_dir = "work",
     run = function()
-        local sub = fs.path("sub dir")
+        local sub = fs.path("work") / "sub dir"
         local bk = fs.path(os.getenv("BK_FS_BIN"))
         sh({bk, "-f", fs.path("test file.lua"), "child"}, {
             cwd = sub,

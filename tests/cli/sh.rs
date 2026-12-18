@@ -63,15 +63,15 @@ end })
     let out = invoke(
         &dir,
         r#"
-task("test", { working_dir = "work", run = function()
+task("test", { run = function()
     local cmd = { os.getenv("BK_SH_BIN"), "-f", "check.lua", "check" }
-    local opts = { cwd = "sub", env = { BK_SH_PARENT = false, BK_SH_DOT = "override" } }
+    local opts = { cwd = "work/sub", env = { BK_SH_PARENT = false, BK_SH_DOT = "override" } }
     sh(cmd, opts)
-    sh(cmd, { cwd = "sub", inherit_env = false, env = { BK_SH_PARENT = "only" } })
-    sh(cmd, { cwd = "sub" })
+    sh(cmd, { cwd = "work/sub", inherit_env = false, env = { BK_SH_PARENT = "only" } })
+    sh(cmd, { cwd = "work/sub" })
     assert(opts.env.BK_SH_DOT == "override" and os.getenv("BK_SH_DOT") == "from-file")
     assert(os.getenv("BK_SH_PARENT") == "parent")
-    assert(io.open("sub/result", "r")):close()
+    assert(io.open("work/sub/result", "r")):close()
 end })
 "#,
     );

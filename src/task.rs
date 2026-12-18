@@ -8,14 +8,11 @@ pub(crate) use shared::Shared;
 
 pub use args::{Argument, ResolvedArgs, TaskArgs};
 
-use std::{
-    path::PathBuf,
-    sync::{Arc, RwLock},
-};
+use std::sync::{Arc, RwLock};
 
 use mlua::{Error, FromLua, Function, Lua, LuaSerdeExt as _, Value};
 
-use crate::{builtins::fs::LuaPath, cache::Config, dotenv::Selection, errors::RunError, watch};
+use crate::{cache::Config, dotenv::Selection, errors::RunError, watch};
 
 tokio::task_local! {
     pub static CURRENT: Arc<Task>;
@@ -117,7 +114,6 @@ pub struct Task {
     pub name: String,
     pub description: Option<String>,
     pub run: TaskAction,
-    pub working_dir: PathBuf,
     pub depends: Vec<String>,
     pub args: Option<Vec<Argument>>,
     pub aliases: Vec<String>,
@@ -129,12 +125,11 @@ pub struct Task {
 }
 
 impl Task {
-    fn new(name: String, working_dir: PathBuf, description: Option<String>) -> Self {
+    fn new(name: String, description: Option<String>) -> Self {
         Self {
             private: name.starts_with('_'),
             name,
             description,
-            working_dir,
             ..Self::default()
         }
     }
@@ -142,7 +137,6 @@ impl Task {
     pub fn new_alias(
         name: String,
         target: String,
-        working_dir: PathBuf,
         doc_comment: Option<String>,
     ) -> mlua::Result<Self> {
         if name.is_empty() {
@@ -152,7 +146,7 @@ impl Task {
             return Err(Error::runtime("alias target cannot be empty"));
         }
 
-        let mut task = Self::new(name, working_dir, doc_comment);
+        let mut task = Self::new(name, doc_comment);
         task.run = TaskAction::Alias(target);
         Ok(task)
     }
@@ -161,10 +155,9 @@ impl Task {
         value: Value,
         lua: &Lua,
         name: String,
-        working_dir: PathBuf,
         doc_comment: Option<String>,
     ) -> mlua::Result<Self> {
-        let mut task = Self::new(name, working_dir, doc_comment);
+        let mut task = Self::new(name, doc_comment);
 
         let Value::Table(table) = value else {
             task.run = TaskAction::parse(value)?;
@@ -216,7 +209,6 @@ impl Task {
             }
             "private" => self.private = lua.from_value(value)?,
             "quiet" => self.quiet = lua.from_value(value)?,
-            "working_dir" => self.working_dir.push(LuaPath::from_lua(value, lua)?.0),
             "dotenv" => self.dotenv = Selection::from_lua(value, lua)?,
             "watch" => self.watch = watch::Config::from_lua(value, lua)?,
             "cache" => self.cache = Some(Config::from_lua(value, lua)?),

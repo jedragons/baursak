@@ -30,6 +30,15 @@ pub enum WorkspaceError {
     #[error("could not read current working directory: {0}")]
     GetCurrentDir(io::Error),
 
+    #[error("could not enter taskfile directory {1:?}: {0}")]
+    EnterDirectory(io::Error, PathBuf),
+
+    #[error("watch reload requires a different working directory")]
+    LiveDirectoryChange,
+
+    #[error("native build {1:?} failed: {0}")]
+    NativeBuild(#[source] Box<RunError>, PathBuf),
+
     #[error("no task file found")]
     NoTaskFileFound,
 

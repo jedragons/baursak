@@ -1,17 +1,19 @@
+mod native;
+
 use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex, Weak},
 };
 
-use mlua::{Lua, StdLib, Table};
+use mlua::{Lua, LuaOptions, MultiValue, StdLib, Table};
 use tokio::fs;
 
 use crate::{
     RunOptions,
     builtins::add_builtins,
     errors::WorkspaceError,
-    stdlib::wrap_stdlib,
+    stdlib,
     task::{self, TaskMap},
 };
 
@@ -38,6 +40,18 @@ impl Taskfile {
         package_path: &str,
         options: RunOptions,
     ) -> Result<Arc<Self>, WorkspaceError> {
+        let cpath = native::prepare(&path, &directory, package_path, options).await?;
+        let (file, _) = Self::evaluate(path, directory, package_path, &cpath, options).await?;
+        Ok(file)
+    }
+
+    async fn evaluate(
+        path: PathBuf,
+        directory: PathBuf,
+        package_path: &str,
+        cpath: &str,
+        options: RunOptions,
+    ) -> Result<(Arc<Self>, MultiValue), WorkspaceError> {
         crate::watch::file(&path);
         let contents = fs::read_to_string(&path)
             .await
@@ -53,7 +67,9 @@ impl Taskfile {
         let taskfile = Arc::new(Self {
             shared: task::Shared::default(),
             lua_lock: crate::watch::lua_lock(&directory),
-            lua: Lua::new(),
+            // SAFETY: taskfiles already execute arbitrary commands. Trust their
+            // C modules with the VM, keeping the debug library disabled.
+            lua: unsafe { Lua::unsafe_new_with(StdLib::ALL_SAFE, LuaOptions::default()) },
             path,
             dotenv: Mutex::default(),
             modules: Mutex::new(Some(Vec::new())),
@@ -64,20 +80,20 @@ impl Taskfile {
             sources: Mutex::new(sources),
         });
 
-        init_lua(&taskfile, package_path).map_err(WorkspaceError::CreatingLuaEnvironment)?;
+        init_lua(&taskfile, package_path, cpath).map_err(WorkspaceError::CreatingLuaEnvironment)?;
 
-        task::handle::scope(
+        let values = task::handle::scope(
             None,
             taskfile
                 .lua
                 .load(contents)
                 .set_name(chunk_name)
-                .exec_async(),
+                .call_async::<MultiValue>(()),
         )
         .await
         .map_err(WorkspaceError::ExecutingScript)?;
 
-        Ok(taskfile)
+        Ok((taskfile, values))
     }
 
     pub fn doc_comment_at(&self, source: &str, line: usize) -> Option<String> {
@@ -96,15 +112,9 @@ impl Taskfile {
             .and_then(|weak| weak.upgrade())
             .expect("App data should be in lua state")
     }
-
-    pub fn working_dir(&self) -> PathBuf {
-        task::CURRENT
-            .try_with(|task| task.working_dir.clone())
-            .unwrap_or_else(|_| self.directory.clone())
-    }
 }
 
-fn init_lua(taskfile: &Arc<Taskfile>, package_path: &str) -> mlua::Result<()> {
+fn init_lua(taskfile: &Arc<Taskfile>, package_path: &str, cpath: &str) -> mlua::Result<()> {
     let lua = &taskfile.lua;
 
     // A watcher drops and reloads the workspace each pass. A strong reference
@@ -117,21 +127,13 @@ fn init_lua(taskfile: &Arc<Taskfile>, package_path: &str) -> mlua::Result<()> {
         |_, _| Ok(mlua::VmState::Yield),
     )?;
 
-    lua.load_std_libs(StdLib::ALL_SAFE)?;
-
-    if !package_path.is_empty() {
-        let package: Table = lua.globals().get("package")?;
-        let current: String = package.get("path")?;
-        let combined = if current.is_empty() {
-            package_path.to_owned()
-        } else {
-            format!("{package_path};{current}")
-        };
-
-        package.set("path", combined)?;
+    let package: Table = lua.globals().get("package")?;
+    for (field, prefix) in [("path", package_path), ("cpath", cpath)] {
+        let current: String = package.get(field)?;
+        package.set(field, format!("{prefix};{current}"))?;
     }
 
-    wrap_stdlib(lua)?;
+    stdlib::wrap(lua, &lua.globals())?;
     add_builtins(lua, &lua.globals())?;
     crate::cache::install(lua)?;
     Ok(())

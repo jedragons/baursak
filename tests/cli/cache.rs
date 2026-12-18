@@ -24,12 +24,11 @@ fn glob_sets_aliases_and_output_verification() {
 alias("make", "build")
 task("build", {
     aliases = {"b"},
-    working_dir = "app",
     cache = {
-        inputs = {"src/**", "./src/*.rs", "!src/generated/**"},
-        outputs = {"dist/**"},
+        inputs = {"app/src/**", "./app/src/*.rs", "!app/src/generated/**"},
+        outputs = {"app/dist/**"},
     },
-    run = "echo done > dist/out",
+    run = "echo done > app/dist/out",
 })
 "#;
     dir.write("baursak.lua", script);
@@ -729,15 +728,14 @@ fn depfile_replaces_literal_inputs_and_keeps_discovery_inputs() {
         "baursak.lua",
         r#"
 task("build", {
-    working_dir = "app",
-    cache = { inputs = {"source"}, depfile = fs.path("build.d"), hash = "content" },
+    cache = { inputs = {"app/source"}, depfile = fs.path("app/build.d"), hash = "content" },
     run = function()
-        fs.write("build.d", "ignored: " .. fs.read("source"))
+        fs.write("app/build.d", "ignored: " .. fs.read("app/source"))
     end,
 })
 "#,
     );
-    dir.write("app/source", r"a\ [x] a\ [x]");
+    dir.write("app/source", r"app/a\ [x] app/a\ [x]");
     dir.write("app/a [x]", "one");
     assert!(!cached(&dir, &["build"]));
     fs::remove_file(dir.path().join("app/build.d")).unwrap();
@@ -749,7 +747,7 @@ task("build", {
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(stderr(&out).contains("depfile inputs changed"));
 
-    dir.write("app/source", "../new");
+    dir.write("app/source", "new");
     dir.write("new", "first");
     assert!(!cached(&dir, &["build"]));
     dir.write("app/a [x]", "obsolete");

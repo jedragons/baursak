@@ -14,7 +14,7 @@ use crate::{
     Cli,
     cache::{self, ACTIVE, Scope, files::Files},
     dotenv,
-    errors::RunError,
+    errors::{BaursakError, RunError, WorkspaceError},
     task::{
         self, LiveRoot,
         handle::{self, Handle},
@@ -126,7 +126,8 @@ pub(super) async fn run(
 
             let next = match execute(cli, false).await {
                 Ok(Some(root)) => root,
-                Ok(None) => {
+                // Stop the live VM before discovery needs to change process cwd.
+                Ok(None) | Err(BaursakError::Workspace(WorkspaceError::LiveDirectoryChange)) => {
                     handle.stop().await?;
                     return Ok(HashSet::new());
                 }

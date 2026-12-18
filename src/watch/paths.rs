@@ -133,16 +133,15 @@ impl Paths {
         Ok(())
     }
 
-    pub fn task(&mut self, task: &Task, parents: &[String]) -> io::Result<()> {
+    pub fn task(&mut self, cwd: &Path, task: &Task, parents: &[String]) -> io::Result<()> {
         if let Some(paths) = self.tasks.get_mut(&task.name) {
             paths.parents.extend(parents.iter().cloned());
             return Ok(());
         }
 
-        let cwd = &task.working_dir;
         let config = task.cache.as_ref();
         let paths = TaskPaths {
-            cwd: cwd.clone(),
+            cwd: cwd.to_owned(),
             parents: parents.iter().cloned().collect(),
             explicit: Globs::new(self, cwd, &task.watch.patterns)?,
             inputs: Globs::new(self, cwd, config.map_or(&[], |c| c.inputs.as_slice()))?,

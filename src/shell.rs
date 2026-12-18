@@ -65,12 +65,10 @@ pub fn shell_command(cmd: &str, env: &EnvironmentAdditions) -> Command {
 
 pub async fn run_cmd(
     cmd: &str,
-    cwd: &Path,
     env: &EnvironmentAdditions,
     inbox: Option<crate::task::handle::Inbox>,
 ) -> io::Result<i32> {
     let mut command = shell_command(cmd, env);
-    command.current_dir(cwd);
     if inbox.is_some() {
         command.stdin(std::process::Stdio::piped());
     }

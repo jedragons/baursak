@@ -91,7 +91,7 @@ pub fn task(file: &Taskfile, task: &Task, parents: &[String]) {
         if let Some((path, _)) = task.dotenv.path(file) {
             session.paths.file(&path)?;
         }
-        session.paths.task(task, parents)
+        session.paths.task(&file.directory, task, parents)
     });
 }
 
@@ -126,16 +126,16 @@ impl Drop for Writing<'_> {
 }
 
 async fn execute(cli: &Cli, initial: bool) -> Result<Option<Arc<LiveRoot>>, BaursakError> {
-    let workspace = Workspace::load(cli.file.as_deref(), cli.options).await?;
-    let (file, task) = workspace.find_task(cli.task.as_deref())?;
-    let task = resolve_alias(task, &file.tasks)?;
+    let workspace = Workspace::load(cli, !initial).await?;
+    let file = &workspace.file;
+    let task = resolve_alias(workspace.task()?, &file.tasks)?;
     if task.watch.on_reload.is_some() {
         let root = LiveRoot::prepare(file, task, TaskArgs::from_cli(&cli.args)).await?;
         return Ok(Some(Arc::new(root)));
     }
 
     if initial {
-        workspace.run(cli.task.as_deref(), &cli.args).await?;
+        workspace.run(&cli.args).await?;
     }
     Ok(None)
 }

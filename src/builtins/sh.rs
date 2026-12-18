@@ -15,7 +15,7 @@ use task::handle::{self, Inbox};
 
 pub(super) async fn run(lua: Lua, (cmd, opts): (Value, Option<Table>)) -> Result<Value> {
     let opts = Options::parse(&lua, opts)?;
-    let cwd = Taskfile::get(&lua).working_dir().join(&opts.cwd);
+    let cwd = Taskfile::get(&lua).directory.join(&opts.cwd);
     let env = EnvironmentAdditions::current(&lua)?;
     let (program, display) = prepare(&lua, cmd, &env)?;
     let background = opts.background;
