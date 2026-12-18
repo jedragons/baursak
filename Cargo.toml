@@ -30,6 +30,7 @@ serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 shlex = "2.0.1"
 subst = "0.3.8"
+tempfile = { version = "3", default-features = false }
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["full"] }
 unicode-width = "0.1"

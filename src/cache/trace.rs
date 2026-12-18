@@ -173,7 +173,7 @@ impl Invocation {
             ),
             TaskAction::Shell(cmd) => ("shell", cmd.clone()),
             TaskAction::None => ("group", String::new()),
-            TaskAction::Alias(_) => return None,
+            TaskAction::Alias(_) | TaskAction::Member => return None,
         };
 
         let modules = file.modules.lock().unwrap();

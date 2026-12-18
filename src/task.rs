@@ -25,6 +25,22 @@ pub struct TaskMap {
 
 impl TaskMap {
     pub fn get(&self, name: &str) -> Option<Arc<Task>> {
+        let name = if crate::workspace::active() {
+            if let Some((path, task)) = crate::workspace::address(name) {
+                if !path.is_empty() {
+                    return Some(Arc::new(Task {
+                        name: name.to_owned(),
+                        run: TaskAction::Member,
+                        ..Task::default()
+                    }));
+                }
+                task
+            } else {
+                name
+            }
+        } else {
+            name
+        };
         let tasks = self.tasks.read().unwrap();
         tasks
             .iter()
@@ -82,6 +98,7 @@ pub enum TaskAction {
     Function(Function),
     Shell(String),
     Alias(String),
+    Member,
 }
 
 impl TaskAction {

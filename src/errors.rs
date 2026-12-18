@@ -2,6 +2,9 @@ use std::{io, path::PathBuf};
 
 #[derive(Debug, thiserror::Error)]
 pub enum BaursakError {
+    #[error("no matching task")]
+    NoMatch,
+
     #[error("\n  {passed} passed, {failed} failed")]
     Doctor { passed: usize, failed: usize },
 
@@ -30,6 +33,9 @@ impl BaursakError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum WorkspaceError {
+    #[error("workspace: {0}")]
+    Config(String),
+
     #[error("could not read current working directory: {0}")]
     GetCurrentDir(io::Error),
 
@@ -63,6 +69,9 @@ pub enum WorkspaceError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
+    #[error("workspace: {0}")]
+    Member(String),
+
     #[error("restart requested (exit code {0})")]
     Restart(i32),
 

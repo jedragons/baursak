@@ -70,7 +70,7 @@ impl Argument {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct TaskArgs {
     // Lua indices start at one. Keep holes so later values stay in position.
     positional: BTreeMap<usize, String>,
@@ -182,6 +182,19 @@ pub struct ResolvedArgs {
 }
 
 impl ResolvedArgs {
+    // A workspace reference has no local schema. The defining project
+    // validates named arguments and positions against its own task.
+    pub(crate) fn unbound(self) -> TaskArgs {
+        TaskArgs {
+            positional: self.extra,
+            named: self
+                .values
+                .into_iter()
+                .filter_map(|(name, value)| value.map(|v| (name, v)))
+                .collect(),
+        }
+    }
+
     pub fn merge(self, mut env: HashMap<String, String>) -> HashMap<String, String> {
         for (name, value) in self.values {
             if let Some(value) = value {

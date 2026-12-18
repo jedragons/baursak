@@ -25,6 +25,7 @@
 - [x] Configure command execution with `sh(command, options)`
 - [x] Capture command output in Lua
 - [x] Builtin filesystem and path helpers
+- [x] Workspaces, qualified tasks and project globs
 
 ## Next
 
@@ -43,7 +44,6 @@
 - [ ] Shell completions
 - [ ] Prefix output of parallel tasks with the task name
 - [ ] Make shell configurable globally and per task
-- [ ] Workspace support (design TBD)
 - [ ] Call tasks from parent configs
 - [ ] Variadic arguments
 - [ ] Generate API documentation using lua-language-server

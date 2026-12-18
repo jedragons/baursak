@@ -1,3 +1,8 @@
+mod config;
+mod dispatch;
+pub(crate) use config::address;
+pub(crate) use dispatch::{active, bulk, check_dependencies, enter, invoke, shared_action};
+
 use std::{
     env,
     path::{Path, PathBuf},
@@ -32,6 +37,9 @@ impl Workspace {
         let mut found_private = false;
 
         for (i, location) in locations.iter().enumerate() {
+            if cli.exact && location.directory != cli.directory {
+                break;
+            }
             // All tasks in a VM share one root. Finish evaluating each candidate
             // (including its async children) before moving up to the next one.
             if live {
@@ -77,6 +85,10 @@ impl Workspace {
             });
         }
 
+        if dispatch::optional() {
+            return Err(BaursakError::NoMatch);
+        }
+
         let task = cli.task.clone().expect("only named tasks search ancestors");
         if found_private {
             Err(RunError::TaskIsPrivate { task }.into())
@@ -105,8 +117,12 @@ impl Workspace {
     pub async fn run(&self, args: &[String]) -> Result<(), RunError> {
         let task = self.task()?;
         let target = task.name.clone();
-        task.execute(&self.file, TaskArgs::from_cli(args), target)
-            .await?;
+        task.execute(
+            &self.file,
+            dispatch::args().unwrap_or_else(|| TaskArgs::from_cli(args)),
+            target,
+        )
+        .await?;
         Ok(())
     }
 }
@@ -156,6 +172,12 @@ async fn discover_taskfiles(cli: &Cli) -> Result<Vec<TaskfileLocation>, Workspac
     // A standalone doctor can run before the ordinary taskfile is loadable.
     let standalone = cli.subcommand.doctor && cli.task.is_none();
     for dir in start_dir.ancestors() {
+        if !dispatch::within(dir) {
+            break;
+        }
+        if !dispatch::included(dir) {
+            continue;
+        }
         let doctors = ["baursak/doctor.lua", ".baursak/doctor.lua"];
         for candidate in doctors.iter().filter(|_| standalone).chain(BAURSAK_FILES) {
             let file = dir.join(candidate);
@@ -199,6 +221,9 @@ async fn build_package_path(
     }
 
     for dir in location.directory.ancestors() {
+        if !dispatch::within(dir) {
+            break;
+        }
         for name in BAURSAK_DIRS {
             let candidate = dir.join(name);
             // Creating the cache must not change Lua's package.path on the next run.

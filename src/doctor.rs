@@ -1,3 +1,5 @@
+mod report;
+pub(crate) use report::Report;
 mod declaration;
 
 pub use declaration::declare;
@@ -7,7 +9,6 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 use mlua::{Function, Value};
 use semver::{Version, VersionReq};
 use tokio::{process::Command, time::timeout};
-use unicode_width::UnicodeWidthStr;
 
 use crate::{
     errors::{BaursakError, RunError},
@@ -65,7 +66,11 @@ impl Tool {
     }
 }
 
-fn selected_tools(root: Arc<Task>, tasks: &TaskMap) -> Result<HashSet<String>, RunError> {
+fn selected_tools(
+    root: Arc<Task>,
+    tasks: &TaskMap,
+    external: &mut Vec<String>,
+) -> Result<HashSet<String>, RunError> {
     let mut names = HashSet::new();
     let mut seen = HashSet::new();
     let mut pending = vec![root];
@@ -76,6 +81,10 @@ fn selected_tools(root: Arc<Task>, tasks: &TaskMap) -> Result<HashSet<String>, R
             continue;
         }
 
+        if matches!(task.run, task::TaskAction::Member) {
+            external.push(task.name.clone());
+            continue;
+        }
         names.extend(task.tools.iter().cloned());
         for name in &task.depends {
             let child = tasks
@@ -91,59 +100,15 @@ fn selected_tools(root: Arc<Task>, tasks: &TaskMap) -> Result<HashSet<String>, R
     Ok(names)
 }
 
-pub async fn run(file: &Taskfile, task: Option<Arc<Task>>) -> Result<(), BaursakError> {
-    let selected = task
-        .map(|root| selected_tools(root, &file.tasks))
-        .transpose()?;
-    let mut tools = file.tools.lock().unwrap().clone();
-    if let Some(selected) = selected {
-        tools.retain(|tool| selected.contains(&tool.name));
+pub async fn run(
+    cli: &crate::Cli,
+    file: &Taskfile,
+    task: Option<Arc<Task>>,
+) -> Result<(), BaursakError> {
+    let mut report = Report::default();
+    let external = report.check(file, task, None).await?;
+    if !external.is_empty() {
+        crate::workspace::check_dependencies(cli, &mut report, &file.directory, external).await?;
     }
-
-    let Some(width) = tools.iter().map(|tool| tool.name.width()).max() else {
-        println!("No tools declared.");
-        return Ok(());
-    };
-
-    let mut passed = 0;
-    let mut failed = 0;
-    for tool in tools {
-        let padding = " ".repeat(width - tool.name.width());
-        let name = format!("\x1b[1m{}\x1b[0m{padding}", tool.name);
-        let required = tool
-            .version
-            .as_ref()
-            .map(|req| format!("  \x1b[2m(requires {req})\x1b[0m"))
-            .unwrap_or_default();
-
-        match tool.probe().await {
-            Ok(detail) => {
-                passed += 1;
-                anstream::println!("  \x1b[32m✓\x1b[0m  {name}  {detail}{required}");
-            }
-            Err(detail) => {
-                failed += 1;
-                let detail = detail.replace('\n', "\n     ");
-                anstream::eprintln!("  \x1b[31m✗\x1b[0m  {name}  {detail}{required}");
-                if let Some(hint) = tool.hint {
-                    anstream::eprintln!(
-                        "     \x1b[36m→\x1b[0m {}",
-                        hint.replace('\n', "\n       ")
-                    );
-                }
-            }
-        }
-    }
-
-    if failed > 0 {
-        return Err(BaursakError::Doctor { passed, failed });
-    }
-
-    let summary = if passed == 1 {
-        "1 tool passed".to_owned()
-    } else {
-        format!("All {passed} tools passed")
-    };
-    anstream::println!("\n  \x1b[1;32m{summary}\x1b[0m");
-    Ok(())
+    report.finish()
 }
