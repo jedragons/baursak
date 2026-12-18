@@ -49,6 +49,7 @@ impl Config {
                 let source = fs::read_to_string(&path)
                     .map_err(|e| WorkspaceError::ReadingScript(e, path.clone()))?;
                 let lua = Lua::new();
+                crate::runner::protect_host(&lua).map_err(invalid)?;
                 let settings: Settings = lua
                     .load(source)
                     .set_name(format!("@{}", path.display()))

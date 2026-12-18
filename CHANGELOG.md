@@ -5,7 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
-## [Unreleased]
+## Unreleased
+
+## 0.1.0 (in preparation)
+
+First public release of the `baursak` crate and the `bk` executable.
 
 ### Changed
 
@@ -18,6 +22,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
+- Embed tasks in Rust with `Runner`. List public tasks, select a taskfile, run named and default tasks, and bypass cache hits.
+- Print the package version with `bk --version` or `bk -V`.
+- Group projects with `baursak/workspace.lua`. Run qualified tasks or globs and inspect projects with `bk --members` and `bk --list --all`.
+- Declare required tools with `tool()`. Run `bk --doctor` to check availability, versions and installation hints.
 - Load Lua 5.5 C modules with `require` from `baursak/native/` or `.baursak/native/`. An optional `native/build.lua` returns one task to run with normal caching before taskfile evaluation.
 - `bk --definitions` writes LuaLS text from native modules’ optional `baursak_meta()` functions to `meta/native/<module>.lua`.
 - Use `watch.on_reload(handle, changed)` to keep a shell or Lua task running while dependencies rebuild, then send a message or restart it.
@@ -38,8 +46,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - Task dependencies with parallel execution
 - LuaLS definition file generation
 - `sh` function that runs command in shell
-- `run` function that runs task with specified argumants
-- `is_plat` function that checks if current platform matches one of the argument
+- `run` function that runs task with specified arguments
+- `is_plat` function that checks if current platform matches one of the arguments
 - `has_cmd` and `assert_cmd` for checking if command is available
 - Discovery of parent configs
 - Support for `baursak.lua`, `.baursak.lua`, `baursak/tasks.lua`, `.baursak/tasks.lua`

@@ -160,6 +160,7 @@ fn init_lua(taskfile: &Arc<Taskfile>, package_path: &str, cpath: &str) -> mlua::
         package.set(field, format!("{prefix};{current}"))?;
     }
 
+    crate::runner::protect_host(lua)?;
     stdlib::wrap(lua, &lua.globals())?;
     add_builtins(lua, &lua.globals())?;
     crate::cache::install(lua)?;
