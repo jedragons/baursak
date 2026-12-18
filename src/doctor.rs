@@ -7,6 +7,7 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 use mlua::{Function, Value};
 use semver::{Version, VersionReq};
 use tokio::{process::Command, time::timeout};
+use unicode_width::UnicodeWidthStr;
 
 use crate::{
     errors::{BaursakError, RunError},
@@ -60,7 +61,7 @@ impl Tool {
         if !required.matches(&actual) {
             return Err(format!("found {actual}"));
         }
-        Ok(format!("found {actual}"))
+        Ok(actual.to_string())
     }
 }
 
@@ -94,33 +95,41 @@ pub async fn run(file: &Taskfile, task: Option<Arc<Task>>) -> Result<(), Baursak
     let selected = task
         .map(|root| selected_tools(root, &file.tasks))
         .transpose()?;
-    let tools = file.tools.lock().unwrap().clone();
+    let mut tools = file.tools.lock().unwrap().clone();
+    if let Some(selected) = selected {
+        tools.retain(|tool| selected.contains(&tool.name));
+    }
+
+    let Some(width) = tools.iter().map(|tool| tool.name.width()).max() else {
+        println!("No tools declared.");
+        return Ok(());
+    };
+
     let mut passed = 0;
     let mut failed = 0;
-
     for tool in tools {
-        if selected
-            .as_ref()
-            .is_some_and(|names| !names.contains(&tool.name))
-        {
-            continue;
-        }
-
+        let padding = " ".repeat(width - tool.name.width());
+        let name = format!("\x1b[1m{}\x1b[0m{padding}", tool.name);
         let required = tool
             .version
             .as_ref()
-            .map(|req| format!(" (requires {req})"))
+            .map(|req| format!("  \x1b[2m(requires {req})\x1b[0m"))
             .unwrap_or_default();
+
         match tool.probe().await {
             Ok(detail) => {
                 passed += 1;
-                println!("[ok] {}: {detail}{required}", tool.name);
+                anstream::println!("  \x1b[32m✓\x1b[0m  {name}  {detail}{required}");
             }
             Err(detail) => {
                 failed += 1;
-                eprintln!("[failed] {}: {detail}{required}", tool.name);
+                let detail = detail.replace('\n', "\n     ");
+                anstream::eprintln!("  \x1b[31m✗\x1b[0m  {name}  {detail}{required}");
                 if let Some(hint) = tool.hint {
-                    eprintln!("  {hint}");
+                    anstream::eprintln!(
+                        "     \x1b[36m→\x1b[0m {}",
+                        hint.replace('\n', "\n       ")
+                    );
                 }
             }
         }
@@ -129,6 +138,12 @@ pub async fn run(file: &Taskfile, task: Option<Arc<Task>>) -> Result<(), Baursak
     if failed > 0 {
         return Err(BaursakError::Doctor { passed, failed });
     }
-    println!("tool checks: {passed} passed, 0 failed");
+
+    let summary = if passed == 1 {
+        "1 tool passed".to_owned()
+    } else {
+        format!("All {passed} tools passed")
+    };
+    anstream::println!("\n  \x1b[1;32m{summary}\x1b[0m");
     Ok(())
 }
