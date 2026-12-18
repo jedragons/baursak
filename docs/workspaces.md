@@ -47,6 +47,26 @@ skipped. A pattern that finds no tasks fails. Quote patterns in the shell.
 The default limit is four concurrent projects per glob. A single qualified
 task supports `--watch`. Bulk runs are one-shot.
 
+## Reading task output
+
+Run `bk '//courses/*:test'` to see which project produced each line.
+
+```text
+[//courses/math:test] $ cargo test
+[//courses/programming:test] $ cargo test
+[//courses/math:test] running 4 tests
+[//courses/programming:test] running 7 tests
+```
+
+A project keeps one color across tasks and both output streams during a run.
+Aliases expand to the project path. Nested calls show the innermost project
+once. Redirected streams and `NO_COLOR=1` keep the labels in plain text.
+
+By default, workspace globs and cross-project calls label each line of stdout
+and stderr separately. For interactive commands, run a single CLI task or use
+`-j 1`. Baursak still labels command echoes, and the program writes directly to
+the terminal. A task's `quiet` setting hides command echoes as usual.
+
 ## Calling other projects
 
 ```lua

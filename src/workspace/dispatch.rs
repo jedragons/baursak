@@ -1,7 +1,6 @@
 use std::{
     env,
     path::{Path, PathBuf},
-    process::Stdio,
     sync::OnceLock,
 };
 
@@ -12,13 +11,13 @@ use tokio::process::Command;
 use super::{
     Workspace,
     config::{Config, address, label},
+    output,
 };
 use crate::{
     Cli, RunOptions,
     cache::Scope,
     errors::{BaursakError, RunError, WorkspaceError},
     task::{TaskArgs, handle::Inbox},
-    watch::process,
 };
 
 #[derive(Default, Deserialize, Serialize)]
@@ -36,6 +35,7 @@ struct Session {
     jobs: usize,
     request: Option<Request>,
     temporary: OnceLock<tempfile::TempDir>,
+    palette: output::Palette,
 }
 
 tokio::task_local! {
@@ -44,6 +44,30 @@ tokio::task_local! {
 
 pub fn active() -> bool {
     SESSION.try_with(|_| ()).is_ok()
+}
+
+pub(super) fn piped() -> bool {
+    SESSION
+        .try_with(|s| s.request.is_some() && s.jobs > 1)
+        .unwrap_or(false)
+}
+
+pub(super) fn style(project: &str) -> &'static str {
+    SESSION.with(|s| s.palette.style(project))
+}
+
+pub(super) fn local_id(task: &str) -> Option<String> {
+    SESSION
+        .try_with(|s| {
+            if address(task).is_some() {
+                return Some(task.to_owned());
+            }
+            let cwd = env::current_dir().ok()?;
+            let project = cwd.strip_prefix(&s.config.root).ok()?;
+            Some(format!("//{}:{task}", label(project)))
+        })
+        .ok()
+        .flatten()
 }
 
 pub fn within(dir: &Path) -> bool {
@@ -124,6 +148,7 @@ pub async fn enter(mut cli: Cli) -> Result<(), BaursakError> {
         options: cli.options,
         jobs: cli.jobs.get(),
         temporary: OnceLock::new(),
+        palette: output::Palette::default(),
         request,
     };
     SESSION.scope(session, crate::run_cli(&cli)).await
@@ -271,18 +296,16 @@ pub async fn invoke(
     }
 
     let mut inbox = inbox;
-    let results = stream::iter(commands.into_iter().map(|(id, mut cmd)| {
+    let results = stream::iter(commands.into_iter().map(|(id, cmd)| {
         let input = if selection.wildcard {
             None
         } else {
             inbox.take()
         };
         async move {
-            if input.is_some() {
-                cmd.stdin(Stdio::piped());
-            }
-            let mut child = process::spawn_command(cmd, true).map_err(failure)?;
-            let status = child.wait_with_input(input).await.map_err(failure)?;
+            let status = Box::pin(output::run(cmd, &id, input, jobs > 1))
+                .await
+                .map_err(failure)?;
             match status.code() {
                 Some(0) => Ok(true),
                 Some(3) if selection.wildcard => Ok(false),

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Changed
 
+- Workspace runs identify projects with colored `[//project:task]` labels on command echoes and parallel output.
 - Shared `depends` tasks run once per invocation with equivalent arguments and environment, even with `--rerun`. Explicit Lua `run()` calls remain separate.
 - Task definitions reject unknown fields and leave the caller's Lua table intact.
 - `bk --definitions` generates LuaLS definitions without loading or running a taskfile.

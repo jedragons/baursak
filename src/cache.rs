@@ -116,7 +116,10 @@ impl Config {
 
         let entry = Pending {
             _lock: lock,
-            explain_task: taskfile.options.explain.then(|| task.name.clone()),
+            explain_task: taskfile
+                .options
+                .explain
+                .then(|| crate::workspace::output::task_name(&task.name)),
             path,
             cwd: taskfile.directory.clone(),
             depfile: self

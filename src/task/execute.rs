@@ -8,6 +8,7 @@ use crate::{
     shell,
     taskfile::Taskfile,
     watch,
+    workspace::output,
 };
 
 // A watch restart or a failed sibling can drop a running task mid-execution.
@@ -84,7 +85,7 @@ impl PreparedTask {
 
     async fn execute(self, file: &Arc<Taskfile>) -> Result<Option<Call>, RunError> {
         let mut timer = file.options.timings.then(|| TaskTimer {
-            name: self.task.name.clone(),
+            name: output::task_name(&self.task.name),
             start: Instant::now(),
             status: "cancelled",
         });
@@ -175,7 +176,7 @@ impl PreparedTask {
         let command = variables.command(&task)?;
 
         if file.options.explain && task.cache.is_none() {
-            eprintln!("[cache] {}: disabled", task.name);
+            eprintln!("[cache] {}: disabled", output::task_name(&task.name));
         }
 
         if !tracked {
@@ -228,7 +229,7 @@ impl PreparedTask {
                     }
 
                     ACTIVE.with(|s| s.outcome.set("cached"));
-                    println!("[cached] {}", task.name);
+                    println!("[cached] {}", output::task_name(&task.name));
                     return Ok(Some(invocation.finish(target, hit)));
                 }
                 Lookup::Miss(mut entry) => {
@@ -366,9 +367,7 @@ impl Task {
         env: &EnvironmentAdditions,
         inbox: Option<super::handle::Inbox>,
     ) -> Result<(), RunError> {
-        if !self.quiet {
-            println!("$ {original_cmd}");
-        }
+        output::echo(self, original_cmd);
 
         let code = shell::run_cmd(cmd, env, inbox)
             .await
