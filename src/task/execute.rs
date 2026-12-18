@@ -92,7 +92,9 @@ impl PreparedTask {
         let scope = Scope::for_task(&self.task);
         ACTIVE
             .scope(scope, async {
-                let result = self.run_scoped(file).await;
+                // Each nested Lua run() polls another task on this thread. Keep
+                // the execution state off the small Windows main-thread stack.
+                let result = Box::pin(self.run_scoped(file)).await;
 
                 if let Some(timer) = &mut timer {
                     timer.status = match &result {
@@ -116,8 +118,13 @@ impl PreparedTask {
         let depends = Self::dependencies(file, self.depends, locked).await?;
         let task = self.task;
         if matches!(task.run, TaskAction::Member) {
-            crate::workspace::invoke(&task.name, self.args.unbound(), self.inbox, self.dependency)
-                .await?;
+            Box::pin(crate::workspace::invoke(
+                &task.name,
+                self.args.unbound(),
+                self.inbox,
+                self.dependency,
+            ))
+            .await?;
             // The remote task owns its cache. Never save an incomplete local trace.
             return Ok(None);
         }
@@ -130,7 +137,7 @@ impl PreparedTask {
 
         let cached_lua = task.cache.is_some() && matches!(task.run, TaskAction::Function(_));
         let context = self.dependency.then(|| (self.args.clone(), env.clone()));
-        let action = Self::run_action(
+        let action = Box::pin(Self::run_action(
             task.clone(),
             file,
             self.args,
@@ -138,8 +145,8 @@ impl PreparedTask {
             env,
             self.inbox,
             depends,
-        );
-        let action = crate::workspace::shared_action(file, &task.name, action);
+        ));
+        let action = Box::pin(crate::workspace::shared_action(file, &task.name, action));
         if self.dependency || cached_lua {
             file.shared
                 .run(file, &task.name, self.target, context, action)
@@ -323,7 +330,13 @@ impl Task {
         match &self.run {
             TaskAction::None => Ok(()),
             TaskAction::Member => {
-                crate::workspace::invoke(&self.name, args.unbound(), inbox, false).await
+                Box::pin(crate::workspace::invoke(
+                    &self.name,
+                    args.unbound(),
+                    inbox,
+                    false,
+                ))
+                .await
             }
             TaskAction::Alias(_) => unreachable!("aliases are resolved before execution"),
             TaskAction::Function(function) => {
