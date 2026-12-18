@@ -593,3 +593,17 @@ mod doctor;
 
 #[path = "cli/workspace.rs"]
 mod workspace;
+
+#[test]
+fn version_uses_the_package_version_without_loading_a_project() {
+    let dir = TempDir::new("version");
+    dir.write("baursak.lua", "error('should not load')");
+    for flag in ["--version", "-V"] {
+        let out = bk_in(dir.path(), &[flag]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert_eq!(
+            stdout(&out).trim(),
+            concat!("bk ", env!("CARGO_PKG_VERSION"))
+        );
+    }
+}

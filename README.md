@@ -1,5 +1,9 @@
 # Baursak - Tasty tasks written in Lua
 
+Baursak is a task runner with embedded Lua 5.5, caching, watch mode and
+multi-project workspaces. Define tasks in `baursak.lua` and run them with
+`bk` or from a Rust application.
+
 Example `baursak.lua`:
 
 ```lua
@@ -23,9 +27,42 @@ task("run", {
 
 # Installation
 
+Builds need a Rust toolchain and a C compiler for the bundled Lua runtime.
+To install the latest development version, run
+
+```sh
+cargo install --locked --git https://github.com/jedragons/baursak
 ```
-cargo install --locked --git https://github.com/n0emo/baursak
+
+Once 0.1.0 is published on crates.io, install the CLI with
+`cargo install baursak --locked` or add the library with `cargo add baursak`.
+Both targets ship in the same package.
+
+# Embedding in Rust
+
+Use a Tokio runtime with I/O and timers enabled. For the example below, add
+Tokio with `cargo add tokio --features macros,rt-multi-thread` and use the
+`baursak.lua` above.
+
+```rust
+use baursak::Runner;
+
+#[tokio::main]
+async fn main() -> Result<(), baursak::Error> {
+    let runner = Runner::new(".");
+    for task in runner.tasks().await? {
+        println!("{}", task.name);
+    }
+    runner.run("hello", &[]).await
+}
 ```
+
+Each call loads trusted Lua code in-process and inherits the host's output.
+Calls run one at a time and restore the process working directory afterward.
+Other threads see the directory change, so use absolute paths in host code.
+The host owns Ctrl+C handling. Use `Runner::workspace_binary` with a matching
+`bk` executable for globs and cross-project calls. Loading native modules
+requires the host to export the Lua API, as `bk` does in `build.rs`.
 
 # Usage
 
@@ -47,6 +84,7 @@ Options:
       --all                    List public tasks from every workspace member
   -j, --jobs <JOBS>            Maximum concurrent projects in a workspace glob [default: 4]
   -h, --help                   Print help
+  -V, --version                Print version
 
 Commands:
       --list
