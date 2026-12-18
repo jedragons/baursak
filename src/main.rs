@@ -83,6 +83,7 @@ struct Subcommand {
     #[arg(long, help_heading = Self::HEADING, conflicts_with_all = ["task","watch","file"])]
     members: bool,
 
+    /// Generate LuaLS definitions, loading prebuilt native modules
     #[arg(long, help_heading = Self::HEADING)]
     definitions: bool,
 
@@ -188,6 +189,9 @@ async fn write_definitions() -> Result<(), BaursakError> {
     fs::write(&path, META_FILE)
         .await
         .map_err(|e| BaursakError::io(e, format!("could not write {path:?}")))?;
+
+    crate::taskfile::native::write_definitions(&dir)
+        .map_err(errors::WorkspaceError::ExecutingScript)?;
 
     println!("generated type definitions at {dir:?}");
     Ok(())

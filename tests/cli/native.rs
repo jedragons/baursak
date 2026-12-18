@@ -139,6 +139,13 @@ static int read_marker(lua_State *L) {
     return 2;
 }
 
+static int annotations(lua_State *L) {
+    static int calls = 0;
+    if (lua_gettop(L) != 0 || ++calls != 1) return luaL_error(L, "unexpected call");
+    lua_pushliteral(L, "---@meta\n---@module 'raylib'\n");
+    return 1;
+}
+
 #ifdef _WIN32
 __declspec(dllexport)
 #endif
@@ -224,6 +231,12 @@ return {
         stdout(&output)
     };
 
+    let definitions = || {
+        let output = bk_in(dir.path(), &["--definitions"]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(output.stderr.is_empty(), "{}", stderr(&output));
+    };
+
     let task = r#"
 task("run", {
     cache = {inputs = {"marker"}},
@@ -250,16 +263,34 @@ task("run", {
         "{warm}"
     );
 
+    let meta = dir.path().join("meta/native/raylib.lua");
+    definitions();
+    assert!(!meta.exists());
+
     let source = dir.path().join("baursak/native/raylib.c");
     let changed = fs::read_to_string(&source).unwrap().replace(
         "luaL_newlib(L, api);",
         r#"luaL_newlib(L, api);
-    lua_pushboolean(L, 1);
-    lua_setfield(L, -2, "changed");"#,
+    lua_pushcfunction(L, annotations);
+    lua_setfield(L, -2, "baursak_meta");"#,
     );
     fs::write(source, changed).unwrap();
     assert!(!invoke().contains("[cached]"));
     assert!(invoke().contains("[cached] run"));
+    assert!(!meta.exists());
+
+    dir.write("meta/native/raylib.lua", "old annotations");
+    definitions();
+    let expected = "---@meta\n---@module 'raylib'\n";
+    assert_eq!(fs::read_to_string(&meta).unwrap(), expected);
+
+    let file = fs::File::options().write(true).open(&meta).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH).unwrap();
+    drop(file);
+    let modified = fs::metadata(&meta).unwrap().modified().unwrap();
+    definitions();
+    assert_eq!(fs::metadata(&meta).unwrap().modified().unwrap(), modified);
+    fs::remove_file(&meta).unwrap();
 
     fs::remove_file(build).unwrap();
     fs::rename(
@@ -270,10 +301,20 @@ task("run", {
     dir.write("baursak.lua", task);
     assert!(!invoke().contains("[cached]"));
     assert!(invoke().contains("[cached] run"));
+    assert!(!meta.exists());
 
     dir.write(
         "baursak/raylib.lua",
-        "return {read_marker = function() print('lua wins') return 114 end}",
+        r#"return {
+            read_marker = function() print("lua wins") return 114 end,
+            baursak_meta = function() return "ordinary Lua" end,
+        }"#,
     );
     assert!(invoke().contains("lua wins"));
+    assert!(!meta.exists());
+
+    dir.write("baursak.lua", "error('taskfile must not run')");
+    dir.write(".baursak/native/build.lua", "error('build must not run')");
+    definitions();
+    assert_eq!(fs::read_to_string(&meta).unwrap(), expected);
 }
