@@ -337,3 +337,56 @@ fn nested_calls_show_the_actual_project_once_and_keep_command_output_separate() 
         );
     }
 }
+
+#[test]
+fn cached_tasks_use_command_labels() {
+    let dir = course();
+    dir.write("courses/programming/input", "ready");
+    dir.write(
+        "courses/programming/baursak.lua",
+        r#"
+        task("report:1", "echo building")
+        task("report:2", {
+            cache = { inputs = {"input"}, outputs = {"report.txt"} },
+            run = function() fs.write("report.txt", "done") end,
+        })
+        task("reports", {depends = {"report:1", "report:2"}})
+    "#,
+    );
+    ok(dir.path(), &["//pm:report:2"]);
+
+    for selector in ["//pm:reports", "//courses/*:reports"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_bk"))
+            .current_dir(dir.path())
+            .env_remove("NO_COLOR")
+            .env("CLICOLOR_FORCE", "1")
+            .arg(selector)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+
+        let text = stdout(&out);
+        let style = text
+            .lines()
+            .find_map(|line| {
+                line.strip_suffix("[//courses/programming:report:1]\x1b[0m $ echo building")
+            })
+            .unwrap();
+        assert!(style.starts_with("\x1b["), "{text:?}");
+        let expected = format!("{style}[//courses/programming:report:2]\x1b[0m [cached]");
+        assert!(text.lines().any(|line| line == expected), "{text:?}");
+    }
+
+    let plain = Command::new(env!("CARGO_BIN_EXE_bk"))
+        .current_dir(dir.path())
+        .env("NO_COLOR", "1")
+        .env("CLICOLOR_FORCE", "1")
+        .args(["-j", "1", "//courses/*:report:2"])
+        .output()
+        .unwrap();
+    assert!(plain.status.success(), "{}", stderr(&plain));
+    assert_eq!(
+        stdout(&plain).trim(),
+        "[//courses/programming:report:2] [cached]"
+    );
+}
