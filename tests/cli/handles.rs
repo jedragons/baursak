@@ -140,19 +140,33 @@ fn stop_cancels_nested_commands() {
         "baursak.lua",
         r#"
 task("worker", function()
-    sh("touch ready; (sleep 0.6; touch orphan) & wait", {async=true})
+    sh([[
+        (
+            touch ready
+            tries=0
+            until test -e released || test "$tries" -ge 200; do
+                sleep 0.05
+                tries=$((tries + 1))
+            done
+            touch orphan
+        ) & wait
+    ]], {async=true})
 end)
 task("main", function()
     local child = run("worker", {}, {async=true})
     sh("until test -e ready; do sleep 0.01; done", {timeout=3})
+    assert(child:is_running())
     child:stop()
+    fs.touch("released")
     assert(not child:is_running())
 end)
 "#,
     );
+
+    // bk_in drains inherited stdout and stderr until EOF, so a surviving
+    // descendant would finish its write before we check for the file.
     let out = bk_in(dir.path(), &["main"]);
     assert!(out.status.success(), "{}", stderr(&out));
-    std::thread::sleep(std::time::Duration::from_millis(800));
     assert!(!dir.path().join("orphan").exists());
 }
 
