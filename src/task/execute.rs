@@ -229,7 +229,7 @@ impl PreparedTask {
                     }
 
                     ACTIVE.with(|s| s.outcome.set("cached"));
-                    println!("[cached] {}", output::task_name(&task.name));
+                    output::cached(&task.name);
                     return Ok(Some(invocation.finish(target, hit)));
                 }
                 Lookup::Miss(mut entry) => {

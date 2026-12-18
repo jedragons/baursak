@@ -65,15 +65,22 @@ fn prefix(id: &str, color: bool) -> String {
     }
 }
 
+fn task_prefix(task: &str) -> Option<String> {
+    dispatch::local_id(task).map(|id| prefix(&id, colored(&io::stdout())))
+}
+
 pub fn echo(task: &Task, command: &str) {
-    if task.quiet {
-        return;
-    }
-    if let Some(id) = dispatch::local_id(&task.name) {
-        let tag = prefix(&id, colored(&io::stdout()));
+    if !task.quiet {
+        let tag = task_prefix(&task.name).unwrap_or_default();
         println!("{tag}$ {command}");
+    }
+}
+
+pub fn cached(task: &str) {
+    if let Some(tag) = task_prefix(task) {
+        println!("{tag}[cached]");
     } else {
-        println!("$ {command}");
+        println!("[cached] {task}");
     }
 }
 

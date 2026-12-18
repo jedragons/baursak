@@ -56,6 +56,7 @@ Run `bk '//courses/*:test'` to see which project produced each line.
 [//courses/programming:test] $ cargo test
 [//courses/math:test] running 4 tests
 [//courses/programming:test] running 7 tests
+[//courses/graphics:test] [cached]
 ```
 
 A project keeps one color across tasks and both output streams during a run.
