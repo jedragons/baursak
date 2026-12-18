@@ -2,7 +2,7 @@ use std::{io, path::PathBuf};
 
 #[derive(Debug, thiserror::Error)]
 pub enum BaursakError {
-    #[error("tool checks: {passed} passed, {failed} failed")]
+    #[error("\n  {passed} passed, {failed} failed")]
     Doctor { passed: usize, failed: usize },
 
     #[error("error: {message}: {source}")]

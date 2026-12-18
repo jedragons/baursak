@@ -53,14 +53,19 @@ fn doctor_reports_each_probe_and_never_installs() {
         .unwrap();
     let err = stderr(&output);
     assert_eq!(output.status.code(), Some(1), "{err}");
-    assert!(stdout(&output).contains("[ok] exists"), "{err}");
-    assert!(stdout(&output).contains("good: found 1.10.0"), "{err}");
+    assert!(stdout(&output).contains("✓  exists"), "{err}");
+    assert!(
+        stdout(&output)
+            .lines()
+            .any(|line| line.contains("✓  good") && line.contains("1.10.0  (requires >=1.9.0)")),
+        "{err}"
+    );
     for message in [
-        "old: found 1.2.3 (requires >=1.10.0)",
+        "found 1.2.3  (requires >=1.10.0)",
         "https://example.org/update",
-        "unknown: could not parse",
-        "broken: --version failed",
-        "bk-doctor-absent: missing from PATH",
+        "could not parse",
+        "--version failed",
+        "bk-doctor-absent  missing from PATH",
         "2 passed, 4 failed",
     ] {
         assert!(err.contains(message), "{err}");
@@ -100,13 +105,13 @@ fn doctor_is_explicit_and_handles_lua_and_shell_errors() {
     let out = bk_in(dir.path(), &["--doctor"]);
     let err = stderr(&out);
     assert!(!out.status.success());
-    assert!(stdout(&out).contains("[ok] sdk"), "{err}");
+    assert!(stdout(&out).contains("✓  sdk"), "{err}");
     assert!(!stdout(&out).contains("ordinary task"));
     for message in [
-        "target: custom check failed",
+        "custom check failed",
         "add target",
         "probe error",
-        "command: custom check failed",
+        "✗  command",
         "must return a boolean",
         "1 passed, 4 failed",
     ] {
@@ -151,7 +156,7 @@ fn standalone_skips_native_and_can_be_shared_for_filtering() {
     );
     let out = bk_in(&nested, &["--doctor", "package"]);
     assert!(out.status.success(), "{}", stderr(&out));
-    assert!(stdout(&out).contains("1 passed, 0 failed"));
+    assert!(stdout(&out).contains("1 tool passed"));
     assert!(!stdout(&out).contains("unused"));
     assert!(stderr(&bk_in(&nested, &["--list"])).contains("unexpected build"));
     let out = bk_in(&nested, &["--doctor", "-f", "../baursak.lua"]);
@@ -193,7 +198,7 @@ fn doctor_validates_declarations_and_arguments() {
     }
     dir.write("baursak.lua", "task('t', {})");
     let empty = bk_in(dir.path(), &["--doctor"]);
-    assert!(empty.status.success() && stdout(&empty).contains("0 passed, 0 failed"));
+    assert!(empty.status.success() && stdout(&empty).contains("No tools declared."));
     for arg in [
         "--list",
         "--definitions",
@@ -207,4 +212,32 @@ fn doctor_validates_declarations_and_arguments() {
         let out = bk_in(dir.path(), &["--doctor", "t", arg]);
         assert_eq!(out.status.code(), Some(2), "{arg}: {}", stderr(&out));
     }
+}
+
+#[test]
+fn doctor_aligns_names_and_keeps_captured_output_plain() {
+    let dir = TempDir::new("doctor-output");
+    dir.write(
+        "baursak.lua",
+        r#"
+        tool("短", {check = function() return true end})
+        tool("test", {check = function() return true end})
+    "#,
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_bk"))
+        .current_dir(dir.path())
+        .env_remove("CLICOLOR_FORCE")
+        .arg("--doctor")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output).lines().collect::<Vec<_>>(),
+        [
+            "  ✓  短    custom check passed",
+            "  ✓  test  custom check passed",
+            "",
+            "  All 2 tools passed",
+        ]
+    );
 }
