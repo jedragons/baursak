@@ -16,15 +16,15 @@ use crate::{
     task::{Task, TaskAction, TaskArgs},
 };
 
-pub(super) async fn prepare(
-    path: &Path,
+pub(crate) async fn prepare(
+    taskfile_dir: Option<&Path>,
     directory: &Path,
     package_path: &str,
     options: RunOptions,
     doctor: bool,
 ) -> Result<String, WorkspaceError> {
     let mut native = native_dirs(directory);
-    if path.parent() == native[1].parent() {
+    if taskfile_dir == native[1].parent() {
         native.swap(0, 1);
     }
 
@@ -114,7 +114,7 @@ fn native_suffixes() -> &'static [&'static str] {
     }
 }
 
-pub(crate) fn write_definitions(meta: &Path) -> mlua::Result<()> {
+pub(crate) fn write_definitions(meta: &Path, cpath: &str) -> mlua::Result<()> {
     let dirs = native_dirs(Path::new("."));
     let mut names = BTreeSet::new();
 
@@ -152,7 +152,7 @@ pub(crate) fn write_definitions(meta: &Path) -> mlua::Result<()> {
     let lua = unsafe { Lua::unsafe_new() };
     let package: Table = lua.globals().get("package")?;
     package.set("path", "")?;
-    package.set("cpath", module_path(&dirs))?;
+    package.set("cpath", cpath)?;
     let require: Function = lua.globals().get("require")?;
     let output = meta.join("native");
 

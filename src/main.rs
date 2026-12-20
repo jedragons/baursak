@@ -83,7 +83,7 @@ struct Subcommand {
     #[arg(long, help_heading = Self::HEADING, conflicts_with_all = ["task","watch","file"])]
     members: bool,
 
-    /// Generate LuaLS definitions, loading prebuilt native modules
+    /// Build native modules and generate LuaLS definitions
     #[arg(long, help_heading = Self::HEADING)]
     definitions: bool,
 
@@ -133,7 +133,7 @@ async fn run_main() -> Result<(), BaursakError> {
     }
 
     if cli.subcommand.definitions {
-        return write_definitions().await;
+        return write_definitions(&cli).await;
     }
 
     Box::pin(workspace::enter(cli)).await
@@ -179,7 +179,8 @@ async fn execute(cli: &Cli) -> Result<(), BaursakError> {
     Ok(())
 }
 
-async fn write_definitions() -> Result<(), BaursakError> {
+async fn write_definitions(cli: &Cli) -> Result<(), BaursakError> {
+    let cpath = workspace::prepare_definitions(cli).await?;
     let dir = PathBuf::from("meta");
     fs::create_dir_all(&dir)
         .await
@@ -190,7 +191,7 @@ async fn write_definitions() -> Result<(), BaursakError> {
         .await
         .map_err(|e| BaursakError::io(e, format!("could not write {path:?}")))?;
 
-    crate::taskfile::native::write_definitions(&dir)
+    crate::taskfile::native::write_definitions(&dir, &cpath)
         .map_err(errors::WorkspaceError::ExecutingScript)?;
 
     println!("generated type definitions at {dir:?}");

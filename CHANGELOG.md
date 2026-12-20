@@ -12,14 +12,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - Workspace runs identify projects with colored `[//project:task]` labels on command echoes and parallel output.
 - Shared `depends` tasks run once per invocation with equivalent arguments and environment, even with `--rerun`. Explicit Lua `run()` calls remain separate.
 - Task definitions reject unknown fields and leave the caller's Lua table intact.
-- `bk --definitions` generates LuaLS definitions without loading or running a taskfile.
+- `bk --definitions` runs the cached native build before generating LuaLS definitions, without evaluating the regular taskfile.
 - Lua, native modules and tasks share the taskfile root as the process working directory. Replace `working_dir` with `sh(cmd, {cwd = "sub"})` for individual commands.
 - Dotenv files, cache inputs and outputs, and watch patterns accept both strings and `fs.path()` values.
 
 ### Added
 
 - Load Lua 5.5 C modules with `require` from `baursak/native/` or `.baursak/native/`. An optional `native/build.lua` returns one task to run with normal caching before taskfile evaluation.
-- `bk --definitions` writes LuaLS text from prebuilt native modules’ optional `baursak_meta()` functions to `meta/native/<module>.lua`.
+- `bk --definitions` writes LuaLS text from native modules’ optional `baursak_meta()` functions to `meta/native/<module>.lua`.
 - Use `watch.on_reload(handle, changed)` to keep a shell or Lua task running while dependencies rebuild, then send a message or restart it.
 - Start concurrent children with `sh(command, {async=true})` or `run(name, args, {async=true})`. Use the returned handle to wait, stop, restart or send messages.
 - Set `cache.depfile` to a Make-style file written by a shell or Lua action to track and watch discovered prerequisites alongside `cache.inputs`.

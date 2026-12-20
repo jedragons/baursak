@@ -39,6 +39,7 @@ task("test", function() end)
 "#,
     );
     assert_eq!(run(&dir, &[]).trim(), "a1");
+    assert!(run(&dir, &["--definitions"]).contains("[cached] native/build.lua"));
     assert!(run(&dir, &["--list"]).contains("[cached] native/build.lua"));
     assert_eq!(fs::read_to_string(dir.path().join("runs")).unwrap(), "x");
     dir.write("source", "two");
@@ -69,10 +70,13 @@ fn invalid_or_failed_build_stops_loading() {
         "return {run = function() error('compiler failed') end}",
     ] {
         dir.write(".baursak/native/build.lua", script);
-        let output = bk_in(dir.path(), &["--list"]);
-        assert!(!output.status.success());
-        assert!(stderr(&output).contains("build.lua"), "{}", stderr(&output));
-        assert!(!dir.path().join("loaded").exists());
+        for flag in ["--list", "--definitions"] {
+            let output = bk_in(dir.path(), &[flag]);
+            assert!(!output.status.success());
+            assert!(stderr(&output).contains("build.lua"), "{}", stderr(&output));
+            assert!(!dir.path().join("loaded").exists());
+            assert!(!dir.path().join("meta").exists());
+        }
     }
 }
 
@@ -314,7 +318,21 @@ task("run", {
     assert!(!meta.exists());
 
     dir.write("baursak.lua", "error('taskfile must not run')");
-    dir.write(".baursak/native/build.lua", "error('build must not run')");
+    // Only the native build can put the module back before discovery.
+    let library = if cfg!(windows) {
+        "raylib.dll"
+    } else {
+        "raylib.so"
+    };
+    fs::rename(
+        dir.path().join(".baursak/native").join(library),
+        dir.path().join("staged"),
+    )
+    .unwrap();
+    dir.write(
+        ".baursak/native/build.lua",
+        &format!("return function() fs.rename('staged', '.baursak/native/{library}') end"),
+    );
     definitions();
     assert_eq!(fs::read_to_string(&meta).unwrap(), expected);
 }

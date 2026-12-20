@@ -42,7 +42,8 @@ impl Taskfile {
         options: RunOptions,
         doctor: bool,
     ) -> Result<Arc<Self>, WorkspaceError> {
-        let cpath = native::prepare(&path, &directory, package_path, options, doctor).await?;
+        let cpath =
+            native::prepare(path.parent(), &directory, package_path, options, doctor).await?;
         let (file, _) = Self::evaluate(path, directory, package_path, &cpath, options).await?;
         Ok(file)
     }

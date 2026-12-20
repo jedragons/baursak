@@ -54,7 +54,7 @@ impl Workspace {
                     .map_err(|e| WorkspaceError::EnterDirectory(e, location.directory.clone()))?;
             }
 
-            let package_path = build_package_path(location, &locations[i..]).await;
+            let package_path = build_package_path(&location.directory, &locations[i..]).await;
             let taskfile = Taskfile::load(
                 location.file.clone(),
                 location.directory.clone(),
@@ -172,6 +172,35 @@ async fn discover_taskfiles(cli: &Cli) -> Result<Vec<TaskfileLocation>, Workspac
 
     // A standalone doctor can run before the ordinary taskfile is loadable.
     let standalone = cli.subcommand.doctor && cli.task.is_none();
+    collect_taskfiles(&start_dir, standalone, &mut locations).await;
+    if locations.is_empty() {
+        return Err(WorkspaceError::NoTaskFileFound);
+    }
+    Ok(locations)
+}
+
+// Definitions stay in the selected directory even if the nearest taskfile
+// belongs to a parent. Use normal Lua search paths for build.lua helpers.
+pub(crate) async fn prepare_definitions(cli: &Cli) -> Result<String, WorkspaceError> {
+    let mut locations = Vec::new();
+    collect_taskfiles(&cli.directory, false, &mut locations).await;
+    let package_path = build_package_path(&cli.directory, &locations).await;
+    let taskfile_dir = locations.first().and_then(|loc| loc.file.parent());
+    crate::taskfile::native::prepare(
+        taskfile_dir,
+        &cli.directory,
+        &package_path,
+        cli.options,
+        false,
+    )
+    .await
+}
+
+async fn collect_taskfiles(
+    start_dir: &Path,
+    standalone: bool,
+    locations: &mut Vec<TaskfileLocation>,
+) {
     for dir in start_dir.ancestors() {
         if !dispatch::within(dir) {
             break;
@@ -194,18 +223,9 @@ async fn discover_taskfiles(cli: &Cli) -> Result<Vec<TaskfileLocation>, Workspac
             }
         }
     }
-
-    if locations.is_empty() {
-        return Err(WorkspaceError::NoTaskFileFound);
-    }
-
-    Ok(locations)
 }
 
-async fn build_package_path(
-    location: &TaskfileLocation,
-    ancestor_locations: &[TaskfileLocation],
-) -> String {
+async fn build_package_path(directory: &Path, ancestor_locations: &[TaskfileLocation]) -> String {
     let mut dirs = Vec::new();
     let mut add = |dir: PathBuf| {
         if !dirs.contains(&dir) {
@@ -213,22 +233,22 @@ async fn build_package_path(
         }
     };
 
-    if let Some(parent) = location.file.parent()
+    if let Some(parent) = ancestor_locations.first().and_then(|loc| loc.file.parent())
         && BAURSAK_DIRS
             .iter()
-            .any(|name| location.directory.join(name) == parent)
+            .any(|name| directory.join(name) == parent)
     {
         add(parent.to_owned());
     }
 
-    for dir in location.directory.ancestors() {
+    for dir in directory.ancestors() {
         if !dispatch::within(dir) {
             break;
         }
         for name in BAURSAK_DIRS {
             let candidate = dir.join(name);
             // Creating the cache must not change Lua's package.path on the next run.
-            if (dir == location.directory && *name == ".baursak")
+            if (dir == directory && *name == ".baursak")
                 || fs::metadata(&candidate).await.is_ok_and(|m| m.is_dir())
             {
                 add(candidate);
