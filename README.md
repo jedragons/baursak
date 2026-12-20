@@ -51,7 +51,7 @@ Options:
 Commands:
       --list
       --members      List workspace members without evaluating their taskfiles
-      --definitions
+      --definitions  Generate LuaLS definitions, loading prebuilt native modules
       --dump
       --doctor       Check declared tools for all tasks or one task and its dependencies
 ```
@@ -140,6 +140,15 @@ Use `require("raylib")` with a trusted Lua 5.5 module exporting
 precedence. Use `.so` on Unix (macOS also accepts `.dylib`) or `.dll` on
 Windows. Resolve Lua symbols from `bk` (on Windows, link against an import
 library for `bk.exe`).
+
+Run `bk --definitions` in a trusted project to generate LuaLS annotations.
+It loads prebuilt modules from both native directories without running the
+taskfile or `build.lua`. If a module table exposes `raylib.baursak_meta()`,
+Baursak calls it with no arguments and writes its UTF-8 text verbatim to
+`meta/native/raylib.lua`. Include `---@meta` in the text. A nested module
+such as `game.fx` produces `meta/native/game.fx.lua`. Missing hooks are
+skipped and errors produce warnings. Ordinary task runs never generate
+annotations.
 
 A prebuilt module needs no setup. If present, `baursak/native/build.lua`
 (or its hidden counterpart) returns one task. Baursak checks it before

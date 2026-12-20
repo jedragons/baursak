@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ### Added
 
 - Load Lua 5.5 C modules with `require` from `baursak/native/` or `.baursak/native/`. An optional `native/build.lua` returns one task to run with normal caching before taskfile evaluation.
+- `bk --definitions` writes LuaLS text from prebuilt native modules’ optional `baursak_meta()` functions to `meta/native/<module>.lua`.
 - Use `watch.on_reload(handle, changed)` to keep a shell or Lua task running while dependencies rebuild, then send a message or restart it.
 - Start concurrent children with `sh(command, {async=true})` or `run(name, args, {async=true})`. Use the returned handle to wait, stop, restart or send messages.
 - Set `cache.depfile` to a Make-style file written by a shell or Lua action to track and watch discovered prerequisites alongside `cache.inputs`.

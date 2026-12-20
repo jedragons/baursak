@@ -1,7 +1,13 @@
-use std::{path::Path, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-use mlua::MultiValue;
+use mlua::{Function, Lua, MultiValue, Table, Value};
 use tokio::fs;
+use walkdir::WalkDir;
 
 use super::Taskfile;
 use crate::{
@@ -17,25 +23,12 @@ pub(super) async fn prepare(
     options: RunOptions,
     doctor: bool,
 ) -> Result<String, WorkspaceError> {
-    let mut native = [
-        directory.join("baursak/native"),
-        directory.join(".baursak/native"),
-    ];
+    let mut native = native_dirs(directory);
     if path.parent() == native[1].parent() {
         native.swap(0, 1);
     }
 
-    let cpath = native
-        .iter()
-        .flat_map(|dir| {
-            native_suffixes()
-                .iter()
-                .map(move |suffix| dir.join(format!("?.{suffix}")))
-        })
-        .map(super::module_pattern)
-        .collect::<Vec<_>>()
-        .join(";");
-
+    let cpath = module_path(&native);
     if doctor {
         return Ok(cpath);
     }
@@ -94,6 +87,23 @@ fn build_task(file: &Taskfile, mut values: MultiValue) -> mlua::Result<Task> {
     Ok(task)
 }
 
+fn native_dirs(root: &Path) -> [PathBuf; 2] {
+    [root.join("baursak/native"), root.join(".baursak/native")]
+}
+
+fn module_path(native: &[PathBuf]) -> String {
+    native
+        .iter()
+        .flat_map(|dir| {
+            native_suffixes()
+                .iter()
+                .map(move |suffix| dir.join(format!("?.{suffix}")))
+        })
+        .map(super::module_pattern)
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
 fn native_suffixes() -> &'static [&'static str] {
     if cfg!(windows) {
         &["dll"]
@@ -102,4 +112,81 @@ fn native_suffixes() -> &'static [&'static str] {
     } else {
         &["so"]
     }
+}
+
+pub(crate) fn write_definitions(meta: &Path) -> mlua::Result<()> {
+    let dirs = native_dirs(Path::new("."));
+    let mut names = BTreeSet::new();
+
+    for dir in &dirs {
+        if !dir.try_exists()? {
+            continue;
+        }
+        for entry in WalkDir::new(dir) {
+            let entry = entry.map_err(mlua::Error::external)?;
+            let path = entry.path();
+            let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+                continue;
+            };
+            if !entry.file_type().is_file() || !native_suffixes().contains(&ext) {
+                continue;
+            }
+
+            // Lua resolves game.fx as game/fx.so. Dots in a filename can't
+            // round-trip through require and may identify versioned libraries.
+            let relative = path.strip_prefix(dir).unwrap().with_extension("");
+            if let Some(stem) = relative.to_str()
+                && !stem.contains(['.', ':'])
+            {
+                names.insert(stem.replace(std::path::MAIN_SEPARATOR, "."));
+            }
+        }
+    }
+
+    if names.is_empty() {
+        return Ok(());
+    }
+
+    // SAFETY: --definitions loads trusted project binaries just like a taskfile.
+    // Use Lua's C loader without loading Lua scripts or system modules.
+    let lua = unsafe { Lua::unsafe_new() };
+    let package: Table = lua.globals().get("package")?;
+    package.set("path", "")?;
+    package.set("cpath", module_path(&dirs))?;
+    let require: Function = lua.globals().get("require")?;
+    let output = meta.join("native");
+
+    for name in names {
+        if let Err(error) = write_meta(&require, &name, &output) {
+            eprintln!("warning: native definitions for {name}: {error}");
+        }
+    }
+    Ok(())
+}
+
+fn write_meta(require: &Function, name: &str, dir: &Path) -> mlua::Result<()> {
+    let Value::Table(table) = require.call::<Value>(name)? else {
+        return Ok(());
+    };
+    let Value::Function(meta) = table.raw_get("baursak_meta")? else {
+        return Ok(());
+    };
+
+    let Value::String(text) = meta.call::<Value>(())? else {
+        return Err(mlua::Error::runtime(
+            "baursak_meta() must return LuaLS text as a string",
+        ));
+    };
+    let text = text.to_str()?;
+    let path = dir.join(format!("{name}.lua"));
+
+    // Avoid waking watchers or exposing partial files to language servers.
+    if std::fs::read(&path).is_ok_and(|old| old == text.as_bytes()) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(text.as_bytes())?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    Ok(())
 }
