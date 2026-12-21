@@ -1,6 +1,6 @@
 [package]
 name = "baursak"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Tasty tasks written in Lua"
 authors = ["Albert Shefner"]

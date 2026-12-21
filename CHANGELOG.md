@@ -7,7 +7,17 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
-## 0.1.0 (in preparation)
+## 0.1.1
+
+### Changed
+
+- Make README.md shorter and extract docs from it.
+
+### Added
+
+- Automatic publishing to crates.io
+
+## 0.1.0
 
 First public release of the `baursak` crate and the `bk` executable.
 
