@@ -104,7 +104,7 @@ pub async fn enter<T>(
     mut cli: Cli,
     action: impl AsyncFnOnce(&Cli) -> Result<T, BaursakError>,
 ) -> Result<T, BaursakError> {
-    let Some(config) = Config::find(&cli.directory)? else {
+    let Some(config) = Config::find(&cli.directory).await? else {
         if cli.subcommand.members
             || cli.all
             || cli.workspace_request.is_some()

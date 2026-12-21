@@ -193,3 +193,33 @@ async fn separate_calls_share_the_disk_cache_and_support_forced_runs() {
     runner.rerun(true).run("build", &[]).await.unwrap();
     assert_eq!(fs::read_to_string(root.join("calls")).unwrap(), "xx");
 }
+
+#[tokio::test]
+async fn workspace_evaluation_can_be_cancelled() {
+    let _host = HOST.lock().await;
+    let original = env::current_dir().unwrap();
+    let dir = tempdir().unwrap();
+    fs::create_dir(dir.path().join("baursak")).unwrap();
+    let config = dir.path().join("baursak/workspace.lua");
+    // Bound the loop so a regression fails the test instead of hanging it.
+    fs::write(
+        &config,
+        r#"
+        local deadline = os.clock() + 0.5
+        while os.clock() < deadline do end
+        error("workspace blocked the runtime")
+        "#,
+    )
+    .unwrap();
+    let runner = Runner::new(dir.path());
+    assert!(
+        timeout(Duration::from_millis(50), runner.tasks())
+            .await
+            .is_err()
+    );
+    assert_eq!(env::current_dir().unwrap(), original);
+
+    fs::write(config, "return {members={}}").unwrap();
+    fs::write(dir.path().join("baursak.lua"), "task('ok', 'echo ok')").unwrap();
+    assert_eq!(runner.tasks().await.unwrap()[0].name, "ok");
+}
