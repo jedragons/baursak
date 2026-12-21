@@ -71,7 +71,7 @@ jobs:
           path: baursak-*.tar.gz
           if-no-files-found: error
 
-  publish:
+  publish-github:
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -92,3 +92,34 @@ jobs:
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --generate-notes "${flags[@]}" *.tar.gz SHA256SUMS
+
+  verify-binstall:
+    needs: publish-github
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: cargo-bins/cargo-binstall@5885714d0a40a14b2535c6ffc051fd8e49aa9665 # v1.27.0
+        with:
+          version: v1.27.0
+      - name: Install bk from the GitHub release
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          cargo binstall --no-confirm --manifest-path Cargo.toml \
+            --strategies crate-meta-data --install-path "$RUNNER_TEMP/bin" "baursak@$version"
+          test "$("$RUNNER_TEMP/bin/bk" --version)" = "bk $version"
+
+  publish-crate:
+    needs: verify-binstall
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Publish to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          : "${CARGO_REGISTRY_TOKEN:?Set the CARGO_REGISTRY_TOKEN Actions secret}"
+          cargo publish --locked --registry crates-io
