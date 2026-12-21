@@ -10,6 +10,11 @@ readme = "README.md"
 keywords = ["task-runner", "lua", "build", "automation"]
 categories = ["command-line-utilities", "development-tools::build-utils"]
 
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ version }-{ target }.tar.gz"
+pkg-fmt = "tgz"
+bin-dir = "{ bin }{ binary-ext }"
+
 [[bin]]
 name = "bk"
 path = "src/main.rs"

@@ -27,16 +27,43 @@ task("run", {
 
 # Installation
 
-Builds need a Rust toolchain and a C compiler for the bundled Lua runtime.
+Once 0.1.0 is published on crates.io, use [cargo-binstall](https://github.com/cargo-bins/cargo-binstall)
+to download the prebuilt `bk` executable from [GitHub Releases](https://github.com/jedragons/baursak/releases).
+
+```sh
+cargo binstall baursak
+bk --version
+```
+
+Archives are available for Linux (glibc) and Windows (MSVC) on x86-64 and
+ARM64, and for macOS on Apple Silicon. To install manually, extract `bk`
+or `bk.exe` from the archive for your target and put it on your PATH.
+
+Source builds need Rust and a C compiler for the bundled Lua runtime.
 To install the latest development version, run
 
 ```sh
 cargo install --locked --git https://github.com/jedragons/baursak
 ```
 
-Once 0.1.0 is published on crates.io, install the CLI with
-`cargo install baursak --locked` or add the library with `cargo add baursak`.
-Both targets ship in the same package.
+For a published version, use `cargo install baursak --locked` to build the
+CLI from source or `cargo add baursak` to add the library.
+
+## Publishing a release
+
+Push a new tag matching the package version, for example `v0.1.0`.
+The release workflow tests the tagged commit, builds the binaries, and
+publishes the archives and `SHA256SUMS` to GitHub Releases. Tags with a
+prerelease suffix such as `v0.2.0-rc.1` produce GitHub prereleases.
+
+From the same tagged checkout, verify the download before publishing the
+crate with `cargo publish --locked`. The crates.io package supplies the
+metadata that lets `cargo binstall baursak` locate the matching release.
+
+```sh
+cargo binstall --manifest-path Cargo.toml --strategies crate-meta-data --install-path target/binstall-test baursak
+target/binstall-test/bk --version
+```
 
 # Embedding in Rust
 

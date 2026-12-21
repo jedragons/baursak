@@ -22,6 +22,7 @@ First public release of the `baursak` crate and the `bk` executable.
 
 ### Added
 
+- Install prebuilt `bk` binaries from GitHub Releases with `cargo binstall baursak`.
 - Embed tasks in Rust with `Runner`. List public tasks, select a taskfile, run named and default tasks, and bypass cache hits.
 - Print the package version with `bk --version` or `bk -V`.
 - Group projects with `baursak/workspace.lua`. Run qualified tasks or globs and inspect projects with `bk --members` and `bk --list --all`.
