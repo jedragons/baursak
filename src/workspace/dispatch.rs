@@ -100,8 +100,11 @@ pub fn args() -> Option<TaskArgs> {
         .flatten()
 }
 
-pub async fn enter(mut cli: Cli) -> Result<(), BaursakError> {
-    let Some(config) = Config::find(&cli.directory)? else {
+pub async fn enter<T>(
+    mut cli: Cli,
+    action: impl AsyncFnOnce(&Cli) -> Result<T, BaursakError>,
+) -> Result<T, BaursakError> {
+    let Some(config) = Config::find(&cli.directory).await? else {
         if cli.subcommand.members
             || cli.all
             || cli.workspace_request.is_some()
@@ -112,7 +115,7 @@ pub async fn enter(mut cli: Cli) -> Result<(), BaursakError> {
         {
             return Err(WorkspaceError::Config("no baursak/workspace.lua found".into()).into());
         }
-        return crate::run_cli(&cli).await;
+        return action(&cli).await;
     };
 
     let request = cli
@@ -151,7 +154,7 @@ pub async fn enter(mut cli: Cli) -> Result<(), BaursakError> {
         palette: output::Palette::default(),
         request,
     };
-    SESSION.scope(session, crate::run_cli(&cli)).await
+    SESSION.scope(session, action(&cli)).await
 }
 
 pub async fn bulk(cli: &Cli) -> Option<Result<(), BaursakError>> {
@@ -206,7 +209,7 @@ async fn all(cli: &Cli) -> Result<(), BaursakError> {
             report.check(&project.file, None, Some(&id)).await?;
         } else {
             println!("{id}");
-            crate::list_tasks(&project);
+            crate::cli::list_tasks(&project);
         }
     }
     if cli.subcommand.doctor {
@@ -262,6 +265,7 @@ pub async fn invoke(
         }
         Ok(s.temporary.get().map(|dir| dir.path().to_owned()))
     })?;
+    let executable = crate::runner::workspace_binary().map_err(failure)?;
     let mut commands = Vec::new();
     for dir in selection.dirs {
         let id = format!("//{}:{task}", label(&dir));
@@ -276,7 +280,7 @@ pub async fn invoke(
             shared: shared.clone(),
             dependency,
         };
-        let mut cmd = Command::new(env::current_exe().map_err(failure)?);
+        let mut cmd = Command::new(&executable);
         cmd.current_dir(root.join(dir))
             .arg("--workspace-request")
             .arg(serde_json::to_string(&request).map_err(failure)?)

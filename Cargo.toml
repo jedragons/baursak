@@ -3,10 +3,17 @@ name = "baursak"
 version = "0.1.0"
 edition = "2024"
 description = "Tasty tasks written in Lua"
-authors = ["Albert Shefner <usn0emo@gmail.com>"]
+authors = ["Albert Shefner"]
 license = "MIT"
-repository = "https://github.com/n0emo/baursak"
+repository = "https://github.com/jedragons/baursak"
 readme = "README.md"
+keywords = ["task-runner", "lua", "build", "automation"]
+categories = ["command-line-utilities", "development-tools::build-utils"]
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ version }-{ target }.tar.gz"
+pkg-fmt = "tgz"
+bin-dir = "{ bin }{ binary-ext }"
 
 [[bin]]
 name = "bk"

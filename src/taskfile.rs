@@ -141,6 +141,16 @@ fn windows_module_pattern(pattern: &str) -> String {
     pattern.strip_prefix(r"\\?\").unwrap_or(pattern).to_owned()
 }
 
+pub(crate) fn configure_lua(lua: &Lua) -> mlua::Result<()> {
+    // Give siblings, the watcher and Ctrl+C a turn even in CPU-bound Lua.
+    lua.set_global_hook(
+        mlua::HookTriggers::new().every_nth_instruction(100_000),
+        |_, _| Ok(mlua::VmState::Yield),
+    )?;
+
+    crate::runner::protect_host(lua)
+}
+
 fn init_lua(taskfile: &Arc<Taskfile>, package_path: &str, cpath: &str) -> mlua::Result<()> {
     let lua = &taskfile.lua;
 
@@ -148,11 +158,7 @@ fn init_lua(taskfile: &Arc<Taskfile>, package_path: &str, cpath: &str) -> mlua::
     // here would keep every old Lua VM alive through Taskfile::lua.
     lua.set_app_data(Arc::downgrade(taskfile));
 
-    // Give siblings, the watcher and Ctrl+C a turn even in CPU-bound Lua.
-    lua.set_global_hook(
-        mlua::HookTriggers::new().every_nth_instruction(100_000),
-        |_, _| Ok(mlua::VmState::Yield),
-    )?;
+    configure_lua(lua)?;
 
     let package: Table = lua.globals().get("package")?;
     for (field, prefix) in [("path", package_path), ("cpath", cpath)] {

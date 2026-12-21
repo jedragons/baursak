@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     path::{Component, Path, PathBuf},
 };
 
@@ -42,17 +41,20 @@ fn taskfile(dir: &Path) -> bool {
 }
 
 impl Config {
-    pub fn find(start: &Path) -> Result<Option<Self>, WorkspaceError> {
+    pub async fn find(start: &Path) -> Result<Option<Self>, WorkspaceError> {
         for dir in start.ancestors() {
             if let Some(path) = marker(dir) {
                 crate::watch::file(&path);
-                let source = fs::read_to_string(&path)
+                let source = tokio::fs::read_to_string(&path)
+                    .await
                     .map_err(|e| WorkspaceError::ReadingScript(e, path.clone()))?;
                 let lua = Lua::new();
+                crate::taskfile::configure_lua(&lua).map_err(invalid)?;
                 let settings: Settings = lua
                     .load(source)
                     .set_name(format!("@{}", path.display()))
-                    .eval()
+                    .eval_async()
+                    .await
                     .and_then(|value| lua.from_value(value))
                     .map_err(|e| invalid(format!("{}: {e}", path.display())))?;
 

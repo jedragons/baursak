@@ -1,5 +1,9 @@
 # Baursak - Tasty tasks written in Lua
 
+Baursak is a task runner with embedded Lua 5.5, caching, watch mode and
+multi-project workspaces. Define tasks in `baursak.lua` and run them with
+`bk` or from a Rust application.
+
 Example `baursak.lua`:
 
 ```lua
@@ -23,9 +27,69 @@ task("run", {
 
 # Installation
 
+Once 0.1.0 is published on crates.io, use [cargo-binstall](https://github.com/cargo-bins/cargo-binstall)
+to download the prebuilt `bk` executable from [GitHub Releases](https://github.com/jedragons/baursak/releases).
+
+```sh
+cargo binstall baursak
+bk --version
 ```
-cargo install --locked --git https://github.com/n0emo/baursak
+
+Archives are available for Linux (glibc) and Windows (MSVC) on x86-64 and
+ARM64, and for macOS on Apple Silicon. To install manually, extract `bk`
+or `bk.exe` from the archive for your target and put it on your PATH.
+
+Source builds need Rust and a C compiler for the bundled Lua runtime.
+To install the latest development version, run
+
+```sh
+cargo install --locked --git https://github.com/jedragons/baursak
 ```
+
+For a published version, use `cargo install baursak --locked` to build the
+CLI from source or `cargo add baursak` to add the library.
+
+## Publishing a release
+
+Push a new tag matching the package version, for example `v0.1.0`.
+The release workflow tests the tagged commit, builds the binaries, and
+publishes the archives and `SHA256SUMS` to GitHub Releases. Tags with a
+prerelease suffix such as `v0.2.0-rc.1` produce GitHub prereleases.
+
+From the same tagged checkout, verify the download before publishing the
+crate with `cargo publish --locked`. The crates.io package supplies the
+metadata that lets `cargo binstall baursak` locate the matching release.
+
+```sh
+cargo binstall --manifest-path Cargo.toml --strategies crate-meta-data --install-path target/binstall-test baursak
+target/binstall-test/bk --version
+```
+
+# Embedding in Rust
+
+Use a Tokio runtime with I/O and timers enabled. For the example below, add
+Tokio with `cargo add tokio --features macros,rt-multi-thread` and use the
+`baursak.lua` above.
+
+```rust
+use baursak::Runner;
+
+#[tokio::main]
+async fn main() -> Result<(), baursak::Error> {
+    let runner = Runner::new(".");
+    for task in runner.tasks().await? {
+        println!("{}", task.name);
+    }
+    runner.run("hello", &[]).await
+}
+```
+
+Each call loads trusted Lua code in-process and inherits the host's output.
+Calls run one at a time and restore the process working directory afterward.
+Other threads see the directory change, so use absolute paths in host code.
+The host owns Ctrl+C handling. Use `Runner::workspace_binary` with a matching
+`bk` executable for globs and cross-project calls. Loading native modules
+requires the host to export the Lua API, as `bk` does in `build.rs`.
 
 # Usage
 
@@ -47,6 +111,7 @@ Options:
       --all                    List public tasks from every workspace member
   -j, --jobs <JOBS>            Maximum concurrent projects in a workspace glob [default: 4]
   -h, --help                   Print help
+  -V, --version                Print version
 
 Commands:
       --list
